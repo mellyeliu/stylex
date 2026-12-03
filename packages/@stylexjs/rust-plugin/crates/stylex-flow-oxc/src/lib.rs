@@ -31,6 +31,7 @@ mod jsx;
 mod module;
 mod pat;
 mod stmt;
+mod subparse;
 
 /// A construct the converter does not handle: what, and where (a byte offset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,9 @@ pub struct Input<'a, 'f> {
   /// `text`, length there, start in the original, length there. Original
   /// offsets after one shift by the difference.
   pub edits: &'f [(u32, u32, u32, u32)],
+  /// `match` expressions and statements, as original ranges: start, end,
+  /// whether a statement (see `subparse`).
+  pub matches: &'f [(u32, u32, bool)],
   /// The source type oxc would parse with. `Unambiguous` resolves as oxc
   /// does: a module when the program has `import` or `export`.
   pub source_type: oxc_span::SourceType,
@@ -92,6 +96,10 @@ pub fn convert<'a>(
     lines: input.line_starts,
     comments: std::borrow::Cow::Borrowed(input.comments),
     shifts,
+    matches: std::cell::RefCell::new(Vec::new()),
+    fn_depth: Cell::new(0),
+    in_async: Cell::new(false),
+    refused: Cell::new(None),
   };
   if !cx.shifts.is_empty() {
     let mapped: Vec<(u32, u32)> = input
@@ -100,6 +108,17 @@ pub fn convert<'a>(
       .map(|&(start, end)| (cx.shift(start), cx.shift(end)))
       .collect();
     cx.comments = std::borrow::Cow::Owned(mapped);
+  }
+  if !input.matches.is_empty() {
+    let ranges = input
+      .matches
+      .iter()
+      .map(|&(start, end, statement)| (cx.shift(start), cx.shift(end), statement))
+      .collect();
+    let parsed = subparse::parse(allocator, input.text, ranges, input.source_type)?;
+    *cx.matches.borrow_mut() = parsed;
+    // The parse numbered its nodes from 1; the converter's follow, far above.
+    cx.b.next.set(1 << 26);
   }
   cx.program(program, input.source_type)
 }
@@ -144,6 +163,14 @@ pub(crate) struct Cx<'a, 'f> {
   /// Where length-changing rewrites end in the original, and the total
   /// growth up to there.
   shifts: Vec<(u32, i64)>,
+  /// The outermost `match`es, parsed (`subparse`): text range and node.
+  matches: std::cell::RefCell<Vec<(u32, u32, Option<subparse::Parsed<'a>>)>>,
+  /// Functions open around the node being converted, and whether the
+  /// innermost is async (for `match`).
+  pub(crate) fn_depth: Cell<u32>,
+  pub(crate) in_async: Cell<bool>,
+  /// A reason found on the way not to convert the file.
+  refused: Cell<Option<Unsupported>>,
 }
 
 /// The byte length of the JavaScript whitespace or line terminator `bytes`
@@ -363,6 +390,26 @@ impl<'a> Cx<'a, '_> {
     None
   }
 
+  /// The parsed `match` at `loc`, checked against its context.
+  pub(crate) fn take_match(&self, loc: &Loc) -> R<subparse::Parsed<'a>> {
+    let start = self.start(loc);
+    let mut matches = self.matches.borrow_mut();
+    let Ok(index) = matches.binary_search_by_key(&start, |m| m.0) else {
+      return unsupported("match", start);
+    };
+    let (_, _, ref mut parsed) = matches[index];
+    if let Some(node) = parsed.as_ref() {
+      let (awaits, returns) = subparse::context_uses(node);
+      if returns && self.fn_depth.get() == 0 {
+        return unsupported("return in a top-level match", start);
+      }
+      if awaits && self.fn_depth.get() > 0 && !self.in_async.get() {
+        return unsupported("await in a match outside an async function", start);
+      }
+    }
+    parsed.take().map_or_else(|| unsupported("match", start), Ok)
+  }
+
   #[inline]
   pub(crate) fn byte(&self, at: u32) -> u8 {
     self.bytes.get(at as usize).copied().unwrap_or(0)
@@ -376,6 +423,18 @@ impl<'a> Cx<'a, '_> {
 
   /// An identifier name: borrowed from the text when it is spelled there as
   /// is, else copied (escapes).
+  /// Notes a name oxc's parser may refuse by context (`await`, reserved in
+  /// modules and async functions): the file is not converted.
+  #[inline]
+  fn check_name(&self, name: &str, span: Span) {
+    if name == "await" && self.refused.get().is_none() {
+      self.refused.set(Some(Unsupported {
+        what: "await as an identifier",
+        at: span.start,
+      }));
+    }
+  }
+
   pub(crate) fn ident(&self, name: &str, span: Span) -> Ident<'a> {
     let written = self.text.get(span.start as usize..span.end as usize);
     match written {
@@ -386,11 +445,13 @@ impl<'a> Cx<'a, '_> {
 
   pub(crate) fn ident_ref(&self, id: &ast::Identifier<Loc, Loc>) -> IdentifierReference<'a> {
     let span = self.span(&id.loc);
+    self.check_name(&id.name, span);
     IdentifierReference::new(span, self.ident(&id.name, span), &self.b)
   }
 
   pub(crate) fn binding_ident(&self, id: &ast::Identifier<Loc, Loc>) -> BindingIdentifier<'a> {
     let span = self.span(&id.loc);
+    self.check_name(&id.name, span);
     BindingIdentifier::new(span, self.ident(&id.name, span), &self.b)
   }
 
@@ -401,6 +462,7 @@ impl<'a> Cx<'a, '_> {
 
   pub(crate) fn label(&self, id: &ast::Identifier<Loc, Loc>) -> LabelIdentifier<'a> {
     let span = self.span(&id.loc);
+    self.check_name(&id.name, span);
     LabelIdentifier::new(span, self.ident(&id.name, span), &self.b)
   }
 
@@ -428,6 +490,9 @@ impl<'a> Cx<'a, '_> {
       None => None,
     };
     let (directives, body) = self.statement_list(&program.statements, true)?;
+    if let Some(refused) = self.refused.get() {
+      return Err(refused);
+    }
     let has_module_syntax = body.iter().any(Statement::is_module_declaration);
     let source_type = if source_type.is_unambiguous() {
       if has_module_syntax {

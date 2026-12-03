@@ -113,6 +113,9 @@ fn run() {
     };
     match converted {
       Err(why) => {
+        if std::env::var_os("FALLBACKS").is_some() {
+          println!("FALLBACK {why} {path}");
+        }
         match fallbacks.iter_mut().find(|(w, _)| *w == why) {
           Some(entry) => entry.1 += 1,
           None => fallbacks.push((why, 1)),

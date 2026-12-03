@@ -10,6 +10,20 @@ use crate::{Cx, R, unsupported};
 
 type FFunction = ast::function::Function<Loc, Loc>;
 
+fn element_loc(element: &ast::class::BodyElement<Loc, Loc>) -> &Loc {
+  use ast::class::BodyElement as B;
+  match element {
+    B::Method(m) => &m.loc,
+    B::Property(p) => &p.loc,
+    B::PrivateField(p) => &p.loc,
+    B::StaticBlock(b) => &b.loc,
+    B::DeclareMethod(m) => &m.loc,
+    B::AbstractMethod(m) => &m.loc,
+    B::AbstractProperty(p) => &p.loc,
+    B::IndexSignature(i) => &i.loc,
+  }
+}
+
 impl<'a> Cx<'a, '_> {
   fn params(&self, params: &ast::function::Params<Loc, Loc>, kind: FormalParameterKind) -> R<FormalParameters<'a>> {
     let mut items = self.vec_with(params.params.len());
@@ -83,20 +97,28 @@ impl<'a> Cx<'a, '_> {
     id: Option<BindingIdentifier<'a>>,
     kind: FormalParameterKind,
   ) -> R<Function<'a>> {
-    let params = self.params(&f.params, kind)?;
-    let params = self.alloc(params);
-    let body = self.function_body(&f.body)?;
+    let outer = self.enter_function(f.async_);
+    let params = self.params(&f.params, kind);
+    let body = params.and_then(|params| Ok((self.alloc(params), self.function_body(&f.body)?)));
+    self.leave_function(outer);
+    let (params, body) = body?;
     Ok(Function::new(span, r#type, id, f.generator, f.async_, false, None, None, params, None, Some(body), &self.b))
   }
 
   pub(crate) fn arrow(&self, loc: &Loc, f: &FFunction) -> R<ArrowFunctionExpression<'a>> {
     self.check_function(loc, f)?;
-    let params = self.params(&f.params, FormalParameterKind::ArrowFormalParameters)?;
-    let params = self.alloc(params);
-    let body = match &f.body {
-      ast::function::Body::BodyExpression(e) => ArrowFunctionBody::from(self.expr(e, None)?),
-      block => ArrowFunctionBody::FunctionBody(self.function_body(block)?),
-    };
+    let outer = self.enter_function(f.async_);
+    let converted = (|| {
+      let params = self.params(&f.params, FormalParameterKind::ArrowFormalParameters)?;
+      let params = self.alloc(params);
+      let body = match &f.body {
+        ast::function::Body::BodyExpression(e) => ArrowFunctionBody::from(self.expr(e, None)?),
+        block => ArrowFunctionBody::FunctionBody(self.function_body(block)?),
+      };
+      Ok((params, body))
+    })();
+    self.leave_function(outer);
+    let (params, body) = converted?;
     let own = self.span(loc);
     let span = Span::new(own.start, own.end.max(body.span().end));
     Ok(ArrowFunctionExpression::new(span, f.async_, None, params, None, body, &self.b))
@@ -118,6 +140,41 @@ impl<'a> Cx<'a, '_> {
       return unsupported("component in this form", span.start);
     }
     let id = self.binding_ident(&component.id);
+    let outer = self.enter_function(false);
+    let converted = self.component_rest(component, block);
+    self.leave_function(outer);
+    let (formal, body) = converted?;
+    Ok(Function::new(
+      span,
+      FunctionType::FunctionDeclaration,
+      Some(id),
+      false,
+      false,
+      false,
+      None,
+      None,
+      self.alloc(formal),
+      None,
+      Some(body),
+      &self.b,
+    ))
+  }
+
+  fn enter_function(&self, r#async: bool) -> bool {
+    self.fn_depth.set(self.fn_depth.get() + 1);
+    self.in_async.replace(r#async)
+  }
+
+  fn leave_function(&self, outer_async: bool) {
+    self.fn_depth.set(self.fn_depth.get() - 1);
+    self.in_async.set(outer_async);
+  }
+
+  fn component_rest(
+    &self,
+    component: &ast::statement::ComponentDeclaration<Loc, Loc>,
+    block: &(Loc, ast::statement::Block<Loc, Loc>),
+  ) -> R<(FormalParameters<'a>, oxc_allocator::Box<'a, FunctionBody<'a>>)> {
     let params = &component.params;
     let mut items = self.vec_with(params.params.len());
     for param in params.params.iter() {
@@ -156,20 +213,7 @@ impl<'a> Cx<'a, '_> {
     );
     let (directives, statements) = self.statement_list(&block.1.body, true)?;
     let body = self.alloc(FunctionBody::new(self.span(&block.0), directives, statements, &self.b));
-    Ok(Function::new(
-      span,
-      FunctionType::FunctionDeclaration,
-      Some(id),
-      false,
-      false,
-      false,
-      None,
-      None,
-      self.alloc(formal),
-      None,
-      Some(body),
-      &self.b,
-    ))
+    Ok((formal, body))
   }
 
   fn decorators(&self, decorators: &[ast::class::Decorator<Loc, Loc>]) -> R<oxc_allocator::Vec<'a, Decorator<'a>>> {
@@ -214,7 +258,10 @@ impl<'a> Cx<'a, '_> {
         },
         B::Property(prop) => {
           let value = match &prop.value {
-            ast::class::property::Value::Declared => continue,
+            ast::class::property::Value::Declared => {
+              self.class_semicolon(&prop.loc, &mut body);
+              continue;
+            },
             ast::class::property::Value::Uninitialized => None,
             ast::class::property::Value::Initialized(e) => Some(e),
           };
@@ -228,7 +275,10 @@ impl<'a> Cx<'a, '_> {
         },
         B::PrivateField(prop) => {
           let value = match &prop.value {
-            ast::class::property::Value::Declared => continue,
+            ast::class::property::Value::Declared => {
+              self.class_semicolon(&prop.loc, &mut body);
+              continue;
+            },
             ast::class::property::Value::Uninitialized => None,
             ast::class::property::Value::Initialized(e) => Some(e),
           };
@@ -244,13 +294,37 @@ impl<'a> Cx<'a, '_> {
           let (_, statements) = self.statement_list(&block.body, false)?;
           body.push(ClassElement::StaticBlock(self.alloc(StaticBlock::new(self.span(&block.loc), statements, &self.b))));
         },
-        B::DeclareMethod(_) | B::IndexSignature(_) => {},
+        B::DeclareMethod(_) | B::IndexSignature(_) => self.class_semicolon(element_loc(element), &mut body),
         B::AbstractMethod(m) => return unsupported("abstract methods", self.start(&m.loc)),
         B::AbstractProperty(p) => return unsupported("abstract properties", self.start(&p.loc)),
       }
     }
     let body = self.alloc(ClassBody::new(self.span(&class.body.loc), body, &self.b));
-    Ok(Class::new(self.span(loc), r#type, decorators, id, None, heritage, self.vec(), body, false, false, &self.b))
+    // A class starts at its first decorator.
+    let own = self.span(loc);
+    // (Decorators before `export` belong to the export.)
+    let start = decorators
+      .iter()
+      .find(|d| d.span.start < own.start && !self.slice(d.span.end, own.start).contains("export"))
+      .map_or(own.start, |d| d.span.start);
+    Ok(Class::new(Span::new(start, own.end), r#type, decorators, id, None, heritage, self.vec(), body, false, false, &self.b))
+  }
+
+  /// A `;` the rewrite left in a blanked class member ends the field before
+  /// it when that field has none (oxc reads it as the field's); otherwise
+  /// oxc skips it.
+  fn class_semicolon(&self, loc: &Loc, body: &mut oxc_allocator::Vec<'a, ClassElement<'a>>) {
+    let (start, end) = (self.start(loc), self.end(loc));
+    let Some(at) = self.next_sig(start, end).filter(|&at| self.byte(at) == b';') else {
+      return;
+    };
+    if let Some(ClassElement::PropertyDefinition(prop)) = body.last_mut()
+      && prop.span.end <= at
+      && self.byte(prop.span.end - 1) != b';'
+      && self.next_sig(prop.span.end, at + 1) == Some(at)
+    {
+      prop.span.end = at + 1;
+    }
   }
 
   fn property_definition(

@@ -165,7 +165,13 @@ impl<'a> Cx<'a, '_> {
                 )));
               }
             },
-            OP::RestElement(r) => rest = Some(self.alloc(self.target_rest(&r.loc, &r.argument)?)),
+            OP::RestElement(r) => {
+              // An object rest takes a name or a member (oxc refuses a pattern).
+              if matches!(r.argument, P::Object { .. } | P::Array { .. }) {
+                return unsupported("object rest pattern", self.start(&r.loc));
+              }
+              rest = Some(self.alloc(self.target_rest(&r.loc, &r.argument)?));
+            },
           }
         }
         AssignmentTarget::ObjectAssignmentTarget(self.alloc(ObjectAssignmentTarget::new(self.pattern_span(loc), properties, rest, &self.b)))

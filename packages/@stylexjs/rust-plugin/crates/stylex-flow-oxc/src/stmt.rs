@@ -60,6 +60,60 @@ impl<'a> Cx<'a, '_> {
     }
   }
 
+  /// Extends `stmt` over the `;` at `at` when oxc would read it as the end
+  /// of `stmt`: a statement that takes an optional `;` and has none, with
+  /// only trivia before `at`.
+  pub(crate) fn absorb_semicolon(&self, stmt: &mut Statement<'a>, at: u32) -> bool {
+    fn take<'a>(cx: &Cx<'a, '_>, span: &mut Span, at: u32) -> bool {
+      if span.end > at || cx.byte(span.end.saturating_sub(1)) == b';' || cx.next_sig(span.end, at + 1) != Some(at) {
+        return false;
+      }
+      span.end = at + 1;
+      true
+    }
+    match stmt {
+      Statement::ExpressionStatement(s) => take(self, &mut s.span, at),
+      Statement::VariableDeclaration(s) => take(self, &mut s.span, at),
+      Statement::ReturnStatement(s) => take(self, &mut s.span, at),
+      Statement::ThrowStatement(s) => take(self, &mut s.span, at),
+      Statement::BreakStatement(s) => take(self, &mut s.span, at),
+      Statement::ContinueStatement(s) => take(self, &mut s.span, at),
+      Statement::DebuggerStatement(s) => take(self, &mut s.span, at),
+      Statement::DoWhileStatement(s) => take(self, &mut s.span, at),
+      Statement::ImportDeclaration(s) => take(self, &mut s.span, at),
+      Statement::ExportNamedDeclaration(s) => take(self, &mut s.span, at),
+      Statement::ExportFromDeclaration(s) => take(self, &mut s.span, at),
+      Statement::ExportAllDeclaration(s) => take(self, &mut s.span, at),
+      Statement::ExportDefaultDeclaration(s) => {
+        !matches!(
+          s.declaration,
+          ExportDefaultDeclarationKind::FunctionDeclaration(_) | ExportDefaultDeclarationKind::ClassDeclaration(_)
+        ) && take(self, &mut s.span, at)
+      },
+      Statement::ExportDeclaration(s) => {
+        matches!(s.declaration, Declaration::VariableDeclaration(_)) && take(self, &mut s.span, at)
+      },
+      Statement::IfStatement(s) => {
+        let s = &mut **s;
+        let last = match &mut s.alternate {
+          Some(alternate) => alternate,
+          None => &mut s.consequent,
+        };
+        self.absorb_semicolon(last, at) && {
+          s.span.end = at + 1;
+          true
+        }
+      },
+      Statement::WhileStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
+      Statement::WithStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
+      Statement::ForStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
+      Statement::ForInStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
+      Statement::ForOfStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
+      Statement::LabeledStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
+      _ => false,
+    }
+  }
+
   /// A statement list. `directives`: a program or function body, where
   /// leading string statements are directives (oxc's rule).
   pub(crate) fn statement_list(
@@ -71,7 +125,17 @@ impl<'a> Cx<'a, '_> {
     for stmt in stmts {
       if is_blanked_statement(stmt) {
         let loc = stmt.loc();
-        self.blanked_semicolons(self.start(loc), self.end(loc), &mut body);
+        let (start, end) = (self.start(loc), self.end(loc));
+        // A `;` the rewrite left ends the statement before, when that one
+        // has none of its own (oxc reads it as that statement's).
+        let mut from = start;
+        if let Some(at) = self.next_sig(start, end).filter(|&at| self.byte(at) == b';')
+          && let Some(last) = body.last_mut()
+          && self.absorb_semicolon(last, at)
+        {
+          from = at + 1;
+        }
+        self.blanked_semicolons(from, end, &mut body);
         continue;
       }
       body.push(self.statement(stmt)?);
@@ -303,7 +367,10 @@ impl<'a> Cx<'a, '_> {
         let function = self.component(loc, inner)?;
         Statement::FunctionDeclaration(self.alloc(function))
       },
-      S::Match { loc, .. } => return unsupported("match statements", self.start(loc)),
+      S::Match { loc, .. } => match self.take_match(loc)? {
+        crate::subparse::Parsed::Statement(s) => s,
+        crate::subparse::Parsed::Expression(_) => return unsupported("match", self.start(loc)),
+      },
       _ if is_blanked_statement(stmt) => {
         // Outside a statement list the rewrite keeps one `;`.
         let loc = stmt.loc();

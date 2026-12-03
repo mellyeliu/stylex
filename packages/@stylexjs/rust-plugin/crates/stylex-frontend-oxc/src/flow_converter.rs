@@ -45,20 +45,24 @@ pub(crate) fn convert<'a>(
   source_type: SourceType,
 ) -> Result<oxc_ast::ast::Program<'a>, &'static str> {
   let facts = &rewritten.flow.facts;
-  if !facts.match_expressions.is_empty() || !facts.match_statements.is_empty() {
-    return Err("match");
-  }
   // `export type` makes a file a module; blanked, it no longer shows.
   let source_type = match source_type {
     SourceType::Unambiguous if facts.type_only_module_syntax => SourceType::Module,
     other => other,
   };
   let text: &'a str = allocator.alloc_str(&rewritten.flow.text);
+  let matches: Vec<(u32, u32, bool)> = facts
+    .match_expressions
+    .iter()
+    .map(|&(start, end)| (start, end, false))
+    .chain(facts.match_statements.iter().map(|&(start, end)| (start, end, true)))
+    .collect();
   let input = stylex_flow_oxc::Input {
     text,
     line_starts: rewritten.line_starts,
     comments: rewritten.comments,
     edits: rewritten.flow.map.as_ref().map_or(&[], |map| map.edits()),
+    matches: &matches,
     source_type: crate::oxc_source_type(Dialect::Flow, source_type),
   };
   let program = rewritten.program;

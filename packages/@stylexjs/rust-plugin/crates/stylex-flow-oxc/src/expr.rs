@@ -172,9 +172,13 @@ impl<'a> Cx<'a, '_> {
       oxc_str::JSStr::from(inner)
     } else {
       if has_surrogate_escape(raw) {
-        return unsupported("strings with surrogate escapes", span.start);
+        match crate::subparse::string_value(self.b.allocator, raw) {
+          Some(value) => value,
+          None => return unsupported("strings with surrogate escapes", span.start),
+        }
+      } else {
+        oxc_str::JSStr::from_str_in(value, &self.b)
       }
-      oxc_str::JSStr::from_str_in(value, &self.b)
     };
     Ok(StringLiteral::new(span, value, Some(oxc_str::Str::from(raw)), &self.b))
   }
@@ -298,15 +302,21 @@ impl<'a> Cx<'a, '_> {
       };
       let raw_text = self.slice(start, end);
       let (raw, cooked) = if raw_text.contains(['\\', '\r']) {
-        if tagged || has_surrogate_escape(raw_text) {
-          return unsupported("escapes in tagged templates", start);
-        }
         let raw = if raw_text.contains('\r') {
           oxc_str::Str::from_str_in(&raw_text.replace("\r\n", "\n").replace('\r', "\n"), &self.b)
         } else {
           oxc_str::Str::from(raw_text)
         };
-        (raw, Some(oxc_str::JSStr::from_str_in(&quasi.value.cooked, &self.b)))
+        // Bad escapes (tagged templates) and lone surrogates: as oxc cooks them.
+        let cooked = if tagged || has_surrogate_escape(raw_text) {
+          match crate::subparse::template_cooked(self.b.allocator, raw_text, tagged) {
+            Some(cooked) => cooked,
+            None => return unsupported("template escapes", start),
+          }
+        } else {
+          Some(oxc_str::JSStr::from_str_in(&quasi.value.cooked, &self.b))
+        };
+        (raw, cooked)
       } else {
         (oxc_str::Str::from(raw_text), Some(oxc_str::JSStr::from(raw_text)))
       };
@@ -670,7 +680,10 @@ impl<'a> Cx<'a, '_> {
       },
       X::JSXElement { loc, inner } => Expression::JSXElement(self.alloc(self.jsx_element(loc, inner)?)),
       X::JSXFragment { loc, inner } => Expression::JSXFragment(self.alloc(self.jsx_fragment(loc, inner)?)),
-      X::Match { loc, .. } => return unsupported("match expressions", self.start(loc)),
+      X::Match { loc, .. } => match self.take_match(loc)? {
+        crate::subparse::Parsed::Expression(e) => e,
+        crate::subparse::Parsed::Statement(_) => return unsupported("match", self.start(loc)),
+      },
       X::Record { loc, .. } => return unsupported("records", self.start(loc)),
       X::ModuleRefLiteral { loc, .. } => return unsupported("module references", self.start(loc)),
       X::TypeCast { .. } | X::AsExpression { .. } | X::AsConstExpression { .. } | X::TSSatisfies { .. } => {
