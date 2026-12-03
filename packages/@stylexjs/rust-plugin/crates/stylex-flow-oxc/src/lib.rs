@@ -50,9 +50,10 @@ pub(crate) type R<T> = Result<T, Unsupported>;
 
 /// What the converter reads besides Flow's AST.
 pub struct Input<'a, 'f> {
-  /// The blanked copy oxc would parse: Flow-only syntax replaced by spaces,
-  /// same length as the original (no length-changing rewrite). The program's
-  /// `source_text` and the strings it borrows come from it.
+  /// The rewritten copy oxc would parse: Flow-only syntax replaced by spaces
+  /// (and `hook` by `function`, the one length-changing rewrite; see
+  /// `edits`). The program's `source_text` and the strings it borrows come
+  /// from it.
   pub text: &'a str,
   /// Byte offsets of line starts, with Flow's line breaks (`\n`, `\r\n`,
   /// `\r`, U+2028, U+2029). Flow locations are line and byte column.
@@ -436,6 +437,11 @@ impl<'a> Cx<'a, '_> {
     };
     let (_, end, ref mut parsed) = matches[index];
     if let Some(node) = parsed.as_ref() {
+      // Outside a module, the sub-parse reads `await` by its own (top
+      // level, script) context, not the enclosing one.
+      if !self.module.get() && self.slice(start, end).contains("await") {
+        return unsupported("await in a match outside a module", start);
+      }
       let (awaits, returns) = subparse::context_uses(node);
       if returns && self.fn_depth.get() == 0 {
         return unsupported("return in a top-level match", start);

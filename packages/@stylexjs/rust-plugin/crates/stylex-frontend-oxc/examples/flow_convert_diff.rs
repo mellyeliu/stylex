@@ -19,6 +19,24 @@ fn normalize_compact(text: &str) -> String {
   out
 }
 
+/// Whether the node ids in compact Debug text are set, unique and below the
+/// transform's tag range (`StyleXTransform::is_tag`). Comments' fields are
+/// not node ids.
+fn node_ids_ok(text: &str) -> bool {
+  const OPEN: &str = "node_id: Cell { value: NodeId(";
+  let mut seen = std::collections::HashSet::new();
+  for part in text.split(OPEN).skip(1) {
+    let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+    let Ok(id) = digits.parse::<usize>() else {
+      return false;
+    };
+    if id == 0 || id > oxc_syntax::node::NodeId::MAX_INDEX - (1 << 24) || !seen.insert(id) {
+      return false;
+    }
+  }
+  true
+}
+
 /// Pretty Debug text with node ids and the source text dropped.
 fn normalize(text: &str) -> String {
   let mut out = String::with_capacity(text.len());
@@ -104,8 +122,14 @@ fn run() {
         program.comments.clear();
         parsed_program.source_text = "";
         program.source_text = "";
-        let same = normalize_compact(&format!("{parsed_program:?}"))
-          == normalize_compact(&format!("{program:?}"));
+        let converted_text = format!("{program:?}");
+        let ids_ok = node_ids_ok(&converted_text);
+        if !ids_ok {
+          println!("BAD-NODE-IDS {path}");
+        }
+        let same = ids_ok
+          && normalize_compact(&format!("{parsed_program:?}"))
+            == normalize_compact(&converted_text);
         if same {
           (comments_equal, String::new(), String::new())
         } else {

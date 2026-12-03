@@ -322,11 +322,11 @@ fn what_oxc_refuses_by_context_falls_back() {
   refused("[(a = 1)] = 1", "parenthesized assignment target");
   refused("<a>{a, b}</a>;", "comma expression in JSX");
   refused("x = <a.b-c />;", "hyphen in a JSX member name");
-  // Script code reads `await` as a name outside async functions, in the
-  // `match` sub-parse too.
-  converts_as(
+  // The `match` sub-parse cannot tell how a script reads `await` around it.
+  refused_as(
     "function f(x) { match (x) { _ => { await(g()); } } }",
     SourceType::Script,
+    "await in a match outside a module",
   );
 }
 
@@ -420,6 +420,33 @@ fn review_cases_2() {
   converts("export @a(\"export\") class C {}");
 }
 
+#[test]
+fn review_cases_3() {
+  // oxc reads a string's spelling (a raw line break is an error).
+  refused("const x: string = 'a\rb';", "string escapes");
+  refused("const x: string = \"a\rb\";", "string escapes");
+  refused("const o = {'a\rb': 1};", "string escapes");
+  refused("import x from 'a\rb';", "string escapes");
+  converts("const x: string = 'a\\\r\nb' + 'c\\nd' + '\\u{1F600}' + '\\x41';");
+  // Outside a module, a `match` with `await` is left to oxc.
+  refused_as(
+    "async function f() { match (x) { _ => { await(x); } } }",
+    SourceType::Script,
+    "await in a match outside a module",
+  );
+  refused_as(
+    "export const a = 1; async function f() { match (x) { _ => { await (x: T); } } }",
+    SourceType::Unambiguous,
+    "await in a match outside a module",
+  );
+  refused_as(
+    "class C { static { match (x) { _ => { await; } } } }",
+    SourceType::Script,
+    "await in a match outside a module",
+  );
+  converts("async function f() { match (x) { _ => { await g(); } } }");
+}
+
 /// A file the converter refuses is refused on every read (the second read
 /// of a text goes through oxc).
 #[test]
@@ -433,6 +460,7 @@ fn verdict_does_not_depend_on_the_cache() {
         "enum E {} x;",
         "let x: T = 1;",
         "function f() { class C { static { match (x) { _ => { return; } } } } }",
+        "const x: string = 'a\rb';",
       ] {
         let first = parse_program(
           &Allocator::default(),

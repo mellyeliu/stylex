@@ -17,9 +17,7 @@ impl<'a> Cx<'a, '_> {
   ) -> R<ModuleExportName<'a>> {
     let span = self.span(&id.loc);
     if matches!(self.byte(span.start), b'"' | b'\'') {
-      return Ok(ModuleExportName::StringLiteral(
-        self.string_at(span, &id.name)?,
-      ));
+      return Ok(ModuleExportName::StringLiteral(self.string_at(span)?));
     }
     Ok(if reference {
       ModuleExportName::IdentifierReference(self.ident_ref(id))

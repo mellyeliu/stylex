@@ -63,34 +63,6 @@ fn assignment_operator(op: &Option<ast::expression::AssignmentOperator>) -> Assi
   }
 }
 
-/// Whether a string's raw text has a `\u` escape for a surrogate (a lone
-/// surrogate oxc keeps in its own string encoding).
-fn has_surrogate_escape(raw: &str) -> bool {
-  let bytes = raw.as_bytes();
-  let mut i = 0;
-  while i + 1 < bytes.len() {
-    if bytes[i] == b'\\' {
-      if bytes[i + 1] == b'u' {
-        let rest = &raw[i + 2..];
-        let hex = rest.strip_prefix('{').unwrap_or(rest);
-        let hex = hex.trim_start_matches('0');
-        if hex.len() >= 2
-          && matches!(
-            &hex[..2].to_ascii_lowercase()[..],
-            "d8" | "d9" | "da" | "db" | "dc" | "dd" | "de" | "df"
-          )
-        {
-          return true;
-        }
-      }
-      i += 2;
-      continue;
-    }
-    i += 1;
-  }
-  false
-}
-
 impl<'a> Cx<'a, '_> {
   /// The parentheses around `start..end`, innermost first: each pair's `(`
   /// and the end of its `)`.
@@ -188,25 +160,24 @@ impl<'a> Cx<'a, '_> {
   pub(crate) fn string_literal(
     &self,
     loc: &Loc,
-    lit: &ast::StringLiteral<Loc>,
+    _lit: &ast::StringLiteral<Loc>,
   ) -> R<StringLiteral<'a>> {
-    let span = self.span(loc);
-    self.string_at(span, &lit.value)
+    self.string_at(self.span(loc))
   }
 
-  pub(crate) fn string_at(&self, span: Span, value: &str) -> R<StringLiteral<'a>> {
+  /// A string literal's node, from its spelling at `span` (Flow's value is
+  /// not used: oxc's reading decides, refusals included).
+  pub(crate) fn string_at(&self, span: Span) -> R<StringLiteral<'a>> {
     let raw = self.slice(span.start, span.end);
     let inner = &raw[1..raw.len().saturating_sub(1).max(1)];
-    let value = if !raw.contains('\\') {
+    let value = if !raw.contains(['\\', '\r', '\n']) {
       oxc_str::JSStr::from(inner)
     } else {
-      if has_surrogate_escape(raw) {
-        match crate::subparse::string_value(self.b.allocator, raw) {
-          Some(value) => value,
-          None => return unsupported("strings with surrogate escapes", span.start),
-        }
-      } else {
-        oxc_str::JSStr::from_str_in(value, &self.b)
+      // Escapes and line breaks: read by oxc on the literal alone, so what
+      // oxc refuses (a raw line break, a bad escape) is refused here too.
+      match crate::subparse::string_value(self.b.allocator, raw) {
+        Some(value) => value,
+        None => return unsupported("string escapes", span.start),
       }
     };
     Ok(StringLiteral::new(
