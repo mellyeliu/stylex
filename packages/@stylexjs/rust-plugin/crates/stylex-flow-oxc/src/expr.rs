@@ -117,6 +117,15 @@ impl<'a> Cx<'a, '_> {
     layers
   }
 
+  /// `span` with the parentheses around it: a target's parentheses are not
+  /// in the tree, but are in the spans of the nodes around it.
+  pub(crate) fn paren_extent(&self, span: Span) -> Span {
+    match self.paren_layers(span.start, span.end).last() {
+      Some(&(open, close)) => Span::new(open, close),
+      None => span,
+    }
+  }
+
   /// Wraps `expr` in the parentheses around it, as oxc keeps them
   /// (`preserve_parens`). `owner`: the `(` of the parent's own syntax that
   /// encloses the expression alone (`if (x)`, `f(x)`), not a group.
@@ -213,7 +222,31 @@ impl<'a> Cx<'a, '_> {
     loc: &Loc,
     lit: &ast::NumberLiteral<Loc>,
   ) -> R<NumericLiteral<'a>> {
+    self.number_at(self.span(loc), lit.value)
+  }
+
+  /// A signed enum member value (`-1`), as oxc reads it: a negation.
+  pub(crate) fn signed_literal(
+    &self,
+    loc: &Loc,
+    literal: impl FnOnce(Span) -> R<Expression<'a>>,
+  ) -> R<Expression<'a>> {
     let span = self.span(loc);
+    if self.byte(span.start) != b'-' {
+      return literal(span);
+    }
+    let Some(digits) = self.next_sig(span.start + 1, span.end) else {
+      return unsupported("enum value", span.start);
+    };
+    let argument = literal(Span::new(digits, span.end))?;
+    Ok(Expression::UnaryExpression(self.alloc(
+      UnaryExpression::new(span, UnaryOperator::UnaryNegation, argument, &self.b),
+    )))
+  }
+
+  pub(crate) fn number_at(&self, span: Span, value: f64) -> R<NumericLiteral<'a>> {
+    // (A signed enum value's digits carry its magnitude.)
+    let value = value.abs();
     let raw = self.slice(span.start, span.end);
     let bytes = raw.as_bytes();
     let base = if bytes.len() > 1 && bytes[0] == b'0' {
@@ -231,14 +264,14 @@ impl<'a> Cx<'a, '_> {
             NumberBase::Decimal
           }
         },
-        _ => self.decimal_base(raw, lit.value),
+        _ => self.decimal_base(raw, value),
       }
     } else {
-      self.decimal_base(raw, lit.value)
+      self.decimal_base(raw, value)
     };
     Ok(NumericLiteral::new(
       span,
-      lit.value,
+      value,
       Some(oxc_str::Str::from(raw)),
       base,
       &self.b,
@@ -246,21 +279,24 @@ impl<'a> Cx<'a, '_> {
   }
 
   fn decimal_base(&self, raw: &str, value: f64) -> NumberBase {
-    if raw.contains(['e', 'E']) {
+    if raw.contains('.') {
+      NumberBase::Float
+    } else if raw.contains(['e', 'E']) {
       if value.fract() == 0.0 {
         NumberBase::Decimal
       } else {
         NumberBase::Float
       }
-    } else if raw.contains('.') {
-      NumberBase::Float
     } else {
       NumberBase::Decimal
     }
   }
 
   pub(crate) fn bigint_literal(&self, loc: &Loc) -> R<BigIntLiteral<'a>> {
-    let span = self.span(loc);
+    self.bigint_at(self.span(loc))
+  }
+
+  pub(crate) fn bigint_at(&self, span: Span) -> R<BigIntLiteral<'a>> {
     let raw = self.slice(span.start, span.end);
     let digits = raw.strip_suffix('n').unwrap_or(raw);
     if digits.len() > 1
@@ -692,6 +728,7 @@ impl<'a> Cx<'a, '_> {
           U::Void => UnaryOperator::Void,
           U::Delete => UnaryOperator::Delete,
           U::Await => {
+            self.check_class_init("await in a class initializer", span.start)?;
             return Ok(Expression::AwaitExpression(
               self.alloc(AwaitExpression::new(span, argument, &self.b)),
             ));
@@ -704,12 +741,14 @@ impl<'a> Cx<'a, '_> {
       },
       X::Update { loc, inner } => {
         let argument = self.simple_target(&inner.argument)?;
+        let extent = self.paren_extent(argument.span());
         let operator = match inner.operator {
           ast::expression::UpdateOperator::Increment => UpdateOperator::Increment,
           ast::expression::UpdateOperator::Decrement => UpdateOperator::Decrement,
         };
+        let own = self.span(loc);
         Expression::UpdateExpression(self.alloc(UpdateExpression::new(
-          self.span(loc),
+          Span::new(own.start.min(extent.start), own.end.max(extent.end)),
           operator,
           inner.prefix,
           argument,
@@ -794,6 +833,10 @@ impl<'a> Cx<'a, '_> {
       },
       X::New { loc, inner } => {
         let callee = self.expr(&inner.callee, None)?;
+        // oxc refuses `new super()` (`new super.x()` is fine).
+        if matches!(callee, Expression::Super(_)) {
+          return unsupported("new super()", callee.span().start);
+        }
         let arguments = match &inner.arguments {
           Some(list) => self.arguments(list)?,
           None => self.vec(),
@@ -810,8 +853,19 @@ impl<'a> Cx<'a, '_> {
       X::Import { loc, inner } => {
         let start = self.start(loc);
         let len = self.bytes.len() as u32;
+        // `import(`, or `import.defer(` (the phase is a name after a `.`).
+        let mut after = start + "import".len() as u32;
+        if inner.phase.is_some() {
+          after = match self.next_sig(after, len) {
+            Some(dot) if self.byte(dot) == b'.' => match self.next_sig(dot + 1, len) {
+              Some(name) if self.text[name as usize..].starts_with("defer") => name + 5,
+              _ => return unsupported("import phase", start),
+            },
+            _ => return unsupported("import phase", start),
+          };
+        }
         let open = self
-          .next_sig(start + "import".len() as u32, len)
+          .next_sig(after, len)
           .filter(|&at| self.byte(at) == b'(');
         let owner = if inner.options.is_none() { open } else { None };
         let source = self.expr(&inner.argument, owner)?;
@@ -846,6 +900,7 @@ impl<'a> Cx<'a, '_> {
         }
       },
       X::Yield { loc, inner } => {
+        self.check_class_init("yield in a class initializer", self.start(loc))?;
         let argument = match &inner.argument {
           Some(arg) => Some(self.expr(arg, None)?),
           None => None,

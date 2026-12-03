@@ -3,7 +3,8 @@
 //! converted and compared with oxc's parse, node for node (node ids aside).
 
 use oxc_allocator::Allocator;
-use stylex_frontend_oxc::{SourceType, flow_converter};
+use oxc_syntax::node::NodeId;
+use stylex_frontend_oxc::{Dialect, SourceType, flow_converter, parse_program};
 
 /// Pretty Debug text with node ids dropped (they only have to be unique).
 fn normalize(text: &str) -> String {
@@ -42,10 +43,28 @@ fn compare(source: &str, source_type: SourceType) -> Result<(String, String), &'
   assert_eq!(comments(&parsed), comments(&converted), "comments");
   parsed.comments.clear();
   converted.comments.clear();
+  check_node_ids(&format!("{converted:?}"));
   Ok((
     normalize(&format!("{parsed:#?}")),
     normalize(&format!("{converted:#?}")),
   ))
+}
+
+/// Node ids are not compared, but must be unique, set, and below the
+/// transform's tag range (`StyleXTransform::is_tag`).
+fn check_node_ids(debug: &str) {
+  let mut seen = std::collections::HashSet::new();
+  for part in debug.split("NodeId(").skip(1) {
+    let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+    let id: usize = digits.parse().expect("a node id");
+    assert!(id != 0, "a node without an id");
+    assert!(
+      id <= NodeId::MAX_INDEX - (1 << 24),
+      "node id {id} in the tag range"
+    );
+    assert!(seen.insert(id), "node id {id} twice");
+  }
+  assert!(!seen.is_empty());
 }
 
 #[track_caller]
@@ -312,6 +331,94 @@ fn what_oxc_refuses_by_context_falls_back() {
 }
 
 #[test]
+fn review_cases() {
+  // Class field initializers and static blocks are a context of their own.
+  refused(
+    "function f() { class C { static { return; } } }",
+    "return in a class static block",
+  );
+  refused(
+    "function* f() { class C { static { yield x; } } }",
+    "yield in a class initializer",
+  );
+  refused(
+    "function* f() { class C { x = yield; } }",
+    "yield in a class initializer",
+  );
+  refused(
+    "async function f() { class C { x = await x; } }",
+    "await in a class initializer",
+  );
+  converts("async function f() { class C { x = async () => await y; m() { return 1; } } }");
+  refused("const {...{a}}: T = x;", "object rest pattern");
+  refused("function f({...[a]}) {}", "object rest pattern");
+  refused("class C { constructor() { new super(); } }", "new super()");
+  converts("class C extends D { constructor() { super(); new super.x(); } }");
+  refused(
+    "@a export @b class C {}",
+    "decorators before and after export",
+  );
+  refused(
+    "@a export default @b class C {}",
+    "decorators before and after export",
+  );
+  converts("@a export class C {}");
+  converts("export @b class C {}");
+  // Enums end where the declaration the rewrite makes ends.
+  refused("enum E {} const a = 1;", "enum followed by this");
+  refused("enum E{}\n(x);", "enum followed by this");
+  converts("enum E {A}\n[x];");
+  converts("enum E {};");
+  converts("export enum E {};\nx;");
+  converts("enum E {}\nconst a = 1;");
+  converts("enum E { A = -1, B = - 2, C = -1.5e3 }");
+  // A `;` written after a cast ends the statement, not the node before it.
+  converts("let x = a as T\n(b);");
+  converts("export const x = a as T\n(b);");
+  converts("x = a as T\n(b);");
+  converts("let f = () => a as T\n(b);");
+  converts("let x = y as T\n(z), w = 1;");
+  converts("export const a = b\ntype T = 1\n(c);");
+  // A target's parentheses are in the spans around it.
+  converts("type T = 1;\n(a)++; ((a))--; ++(a); (a.b)++;");
+  converts("type T = 1;\n({a: (b)} = x); ([...(a)] = x); ({...(a.b)} = x);");
+  converts("type T = 1;\n[(a) = 1] = x; ({a: (b) = 1} = x);");
+  converts("type T = 1;\nimport.defer('x'); import.defer(('x')); import(('x'));");
+  converts("let x: T = 1.0e0 + 1.e2 + .1e2 + 0.0e0 + 3.0000e3 + 1e2 + 15e-1;");
+}
+
+/// A file the converter refuses is refused on every read (the second read
+/// of a text goes through oxc).
+#[test]
+fn verdict_does_not_depend_on_the_cache() {
+  std::thread::Builder::new()
+    .stack_size(256 << 20)
+    .spawn(|| {
+      flow_converter::force(true);
+      for source in ["const {...{a}}: T = x;", "enum E {} x;", "let x: T = 1;"] {
+        let first = parse_program(
+          &Allocator::default(),
+          source,
+          Dialect::Flow,
+          SourceType::Module,
+        )
+        .is_ok();
+        let second = parse_program(
+          &Allocator::default(),
+          source,
+          Dialect::Flow,
+          SourceType::Module,
+        )
+        .is_ok();
+        assert_eq!(first, second, "{source:?}");
+      }
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn scripts() {
   converts_as("var a = 1; function f() { return a; }", SourceType::Script);
   refused_as(
@@ -329,4 +436,43 @@ fn scripts() {
     SourceType::Unambiguous,
     "HTML-like comments in a script",
   );
+}
+
+/// A file starting with a `@flow` comment is parsed once with the pragma
+/// spelled otherwise; the result is the one oxc's error-then-reparse gives.
+#[test]
+fn leading_flow_pragma_shortcut() {
+  use oxc_span::SourceType as Oxc;
+  let sources = [
+    "// @flow\nconst a = 1;",
+    "/* @flow */ const a = 1;",
+    "/**\n * @flow strict\n */\nconst a: T = 1;",
+    "// @flow\nconst a = ;",
+    "\u{FEFF}// @flow\nlet x = 1;",
+    "#!/usr/bin/env node\n// @flow\nlet x = 1;",
+    "#!/usr/bin/env node\n// @flow\nlet x = ;",
+    "  \n\t// @flow @flow\nx;",
+    "// @flow\nclass C { declare x = 1; }",
+    "// @flow\n<a>></a>;",
+    "// @flow\nexport default 1; export default 2;",
+    "// not the pragma\n// @flow\nlet x = ;",
+    "x; // @flow\nlet y = ;",
+    "/* @flow",
+    "// @flow\n/* unterminated",
+    "// @flow\n'\\u{110000}';",
+  ];
+  for source in sources {
+    for source_type in [
+      Oxc::mjs().with_jsx(true),
+      Oxc::cjs().with_jsx(true),
+      Oxc::unambiguous().with_jsx(true),
+      Oxc::mjs(),
+    ] {
+      let [with, without] = stylex_frontend_oxc::testing::pragma_shortcut(source, source_type);
+      assert!(
+        with == without,
+        "{source:?} ({source_type:?})\n{with}\n---\n{without}"
+      );
+    }
+  }
 }

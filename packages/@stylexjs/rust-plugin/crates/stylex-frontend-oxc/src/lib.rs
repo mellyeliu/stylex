@@ -144,6 +144,19 @@ pub mod testing {
     super::parse_options(false)
   }
 
+  /// `parse_source` with and without the leading `@flow` shortcut: each
+  /// parse's program and diagnostics, as debug text.
+  pub fn pragma_shortcut(source: &str, source_type: oxc_span::SourceType) -> [String; 2] {
+    [true, false].map(|on| {
+      super::PRAGMA_SHORTCUT.with(|cell| cell.set(on));
+      let allocator = oxc_allocator::Allocator::default();
+      let ret = super::parse_source(&allocator, source, source_type, parse_options(), true);
+      let out = format!("{:?}\n{:?}\n{:?}", ret.program, ret.diagnostics, ret.tokens);
+      super::PRAGMA_SHORTCUT.with(|cell| cell.set(true));
+      out
+    })
+  }
+
   pub fn limits_scan(source: &str) -> bool {
     super::limits::scan(source, true).is_ok()
   }
@@ -358,6 +371,12 @@ fn raw_jsx_text_char(error: &oxc_diagnostics::OxcDiagnostic, text: &str) -> Opti
   matches!(text.as_bytes().get(at), Some(b'>' | b'}')).then_some(at)
 }
 
+thread_local! {
+  /// Off only in tests, to compare the leading-pragma shortcut with the
+  /// parse it replaces.
+  static PRAGMA_SHORTCUT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 /// Parses `source` with oxc. A raw `>` or `}` in JSX text, which Babel 7 reads as text and oxc
 /// refuses, is parsed as a plain text character of the same width; the JSX texts then take
 /// their values back from `source`, so spans and values are the authored ones.
@@ -396,7 +415,8 @@ pub(crate) fn parse_source<'a>(
     allocator.alloc_str(&unflagged)
   };
   let mut text = source;
-  let mut ret = match leading_flow_pragma(source, source_type) {
+  let shortcut = PRAGMA_SHORTCUT.with(std::cell::Cell::get);
+  let mut ret = match leading_flow_pragma(source, source_type).filter(|_| shortcut) {
     Some(pragma) => {
       text = unflag(pragma);
       let mut ret = parse(allocator, text);

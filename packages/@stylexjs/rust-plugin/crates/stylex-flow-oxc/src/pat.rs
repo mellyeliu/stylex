@@ -93,6 +93,10 @@ impl<'a> Cx<'a, '_> {
               ));
             },
             OP::RestElement(r) => {
+              // An object rest binds a name (oxc refuses a pattern).
+              if !matches!(r.argument, P::Identifier { .. }) {
+                return unsupported("object rest pattern", self.start(&r.loc));
+              }
               rest = Some(self.alloc(self.binding_rest(&r.loc, &r.argument)?));
             },
           }
@@ -143,7 +147,7 @@ impl<'a> Cx<'a, '_> {
     match default {
       Some(default) => {
         let init = self.expr(default, None)?;
-        let span = Span::new(binding.span().start, init.span().end);
+        let span = Span::new(self.paren_extent(binding.span()).start, init.span().end);
         // `[(a = 1)] = b`: oxc refuses a parenthesized default.
         if !self.paren_layers(span.start, span.end).is_empty() {
           return unsupported("parenthesized assignment target", span.start);
@@ -162,7 +166,7 @@ impl<'a> Cx<'a, '_> {
     let target = self.assign_target(argument)?;
     let own = self.span(loc);
     Ok(AssignmentTargetRest::new(
-      Span::new(own.start, target.span().end),
+      Span::new(own.start, self.paren_extent(target.span()).end),
       target,
       &self.b,
     ))
@@ -218,7 +222,10 @@ impl<'a> Cx<'a, '_> {
                 let (name, computed) = self.pattern_key(&prop.key)?;
                 let binding = self.target_with_default(&prop.pattern, &prop.default)?;
                 let own = self.span(&prop.loc);
-                let span = Span::new(own.start.min(name.span().start), binding.span().end);
+                let span = Span::new(
+                  own.start.min(name.span().start),
+                  self.paren_extent(binding.span()).end,
+                );
                 properties.push(AssignmentTargetProperty::AssignmentTargetPropertyProperty(
                   self.alloc(AssignmentTargetPropertyProperty::new(
                     span, name, binding, computed, &self.b,

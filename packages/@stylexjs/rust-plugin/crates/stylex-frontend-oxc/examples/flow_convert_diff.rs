@@ -70,10 +70,14 @@ fn run() {
     .map(str::to_owned)
     .collect();
   let (mut same, mut different, mut flow_errors, mut oxc_errors) = (0, 0, 0, 0);
+  // Converted although oxc rejects the rewritten text; files not read.
+  let (mut accepted, mut unreadable) = (0, 0);
   let mut fallbacks: Vec<(&'static str, usize)> = Vec::new();
   let mut shown = 0;
   for path in &files {
     let Ok(source) = std::fs::read_to_string(path) else {
+      println!("UNREADABLE {path}");
+      unreadable += 1;
       continue;
     };
     if std::env::var_os("TRACE").is_some() {
@@ -132,6 +136,7 @@ fn run() {
       Ok((comments_equal, left, right)) => {
         if oxc_failed {
           oxc_errors += 1;
+          accepted += 1;
           println!("OXC-ERROR {path}");
           continue;
         }
@@ -168,4 +173,11 @@ fn run() {
     files.len()
   );
   println!("fallbacks: {fallbacks:?}");
+  if unreadable > 0 {
+    println!("unreadable files: {unreadable}");
+  }
+  if different > 0 || accepted > 0 {
+    println!("FAILED: {different} different, {accepted} converted where oxc rejects the text");
+    std::process::exit(1);
+  }
 }

@@ -101,7 +101,17 @@ impl<'a> Cx<'a, '_> {
         ) && take(self, &mut s.span, at)
       },
       Statement::ExportDeclaration(s) => {
-        matches!(s.declaration, Declaration::VariableDeclaration(_)) && take(self, &mut s.span, at)
+        // The declaration takes the `;`, and the export ends with it.
+        let s = &mut **s;
+        match &mut s.declaration {
+          Declaration::VariableDeclaration(decl) => {
+            (decl.span.end == at + 1 || take(self, &mut decl.span, at)) && {
+              s.span.end = at + 1;
+              true
+            }
+          },
+          _ => false,
+        }
       },
       Statement::IfStatement(s) => {
         let s = &mut **s;
@@ -180,6 +190,19 @@ impl<'a> Cx<'a, '_> {
         self.blanked_semicolons(from, end, &mut body);
         continue;
       }
+      // `enum E {};` reads as `let E=[];`: the declaration takes the `;`.
+      if let S::Empty { loc, .. } = &**stmt {
+        let at = self.start(loc);
+        if let Some(last) = body.last_mut()
+          && matches!(
+            last,
+            Statement::VariableDeclaration(_) | Statement::ExportDeclaration(_)
+          )
+          && self.absorb_semicolon(last, at)
+        {
+          continue;
+        }
+      }
       body.push(self.statement(stmt)?);
     }
     let mut list = self.vec();
@@ -252,6 +275,21 @@ impl<'a> Cx<'a, '_> {
   }
 
   pub(crate) fn statement(&self, stmt: &FStmt) -> R<Statement<'a>> {
+    let mut out = self.statement_node(stmt)?;
+    // A `;` written after a cast in the statement ends it (`x = a as T\n(b)`
+    // reads `x = a ;\n(b)`).
+    if !self.written.is_empty() {
+      let end = self.end(stmt.loc());
+      if let Some(at) = self.next_sig(out.span().end, end)
+        && self.is_written(at)
+      {
+        self.absorb_semicolon(&mut out, at);
+      }
+    }
+    Ok(out)
+  }
+
+  fn statement_node(&self, stmt: &FStmt) -> R<Statement<'a>> {
     Ok(match &**stmt {
       S::Block { loc, inner } => {
         let block = self.block_body(loc, inner)?;
@@ -360,6 +398,7 @@ impl<'a> Cx<'a, '_> {
         )))
       },
       S::Return { loc, inner } => {
+        self.check_class_init("return in a class static block", self.start(loc))?;
         let argument = match &inner.argument {
           Some(arg) => Some(self.expr(arg, None)?),
           None => None,
@@ -485,6 +524,9 @@ impl<'a> Cx<'a, '_> {
         )))
       },
       S::ForOf { loc, inner } => {
+        if inner.await_ {
+          self.check_class_init("await in a class initializer", self.start(loc))?;
+        }
         let left = match &inner.left {
           ast::statement::for_of::Left::LeftDeclaration((dloc, decl)) => {
             let decl = self.variable_declaration(dloc, decl)?;
@@ -576,15 +618,17 @@ impl<'a> Cx<'a, '_> {
               m.init.1.value,
               &self.b,
             ))),
-            M::NumberMember(m) => {
-              Expression::NumericLiteral(self.alloc(self.number_literal(&m.init.0, &m.init.1)?))
-            },
+            M::NumberMember(m) => self.signed_literal(&m.init.0, |span| {
+              Ok(Expression::NumericLiteral(
+                self.alloc(self.number_at(span, m.init.1.value)?),
+              ))
+            })?,
             M::StringMember(m) => {
               Expression::StringLiteral(self.alloc(self.string_literal(&m.init.0, &m.init.1)?))
             },
-            M::BigIntMember(m) => {
-              Expression::BigIntLiteral(self.alloc(self.bigint_literal(&m.init.0)?))
-            },
+            M::BigIntMember(m) => self.signed_literal(&m.init.0, |span| {
+              Ok(Expression::BigIntLiteral(self.alloc(self.bigint_at(span)?)))
+            })?,
             M::DefaultedMember(_) => continue,
           };
           inits.push(init);
@@ -634,7 +678,10 @@ impl<'a> Cx<'a, '_> {
     let init_end = init.span().end;
     let decl_end = match self.next_sig(init_end, end) {
       Some(semi) if self.byte(semi) == b';' => semi + 1,
-      _ => init_end,
+      _ => {
+        self.enum_boundary(init_end)?;
+        init_end
+      },
     };
     let mut declarations = self.vec_with(1);
     declarations.push(VariableDeclarator::new(
@@ -652,6 +699,36 @@ impl<'a> Cx<'a, '_> {
       false,
       &self.b,
     ))
+  }
+
+  /// Refuses an enum whose rewritten declaration, ending at `end` with no
+  /// `;`, does not end there for oxc: what follows on the same line, or a
+  /// token that continues the initializer on the next.
+  fn enum_boundary(&self, end: u32) -> R<()> {
+    let len = self.bytes.len() as u32;
+    let Some(next) = self.next_sig(end, len) else {
+      return Ok(());
+    };
+    let byte = self.byte(next);
+    if matches!(byte, b';' | b'}') {
+      return Ok(());
+    }
+    let line_break =
+      self.text[end as usize..next as usize].contains(['\n', '\r', '\u{2028}', '\u{2029}']);
+    let word = || {
+      let rest = &self.text[next as usize..];
+      let len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(rest.len());
+      &rest[..len]
+    };
+    let starts_statement = byte.is_ascii_alphabetic() && !matches!(word(), "in" | "instanceof")
+      || matches!(byte, b'_' | b'$' | b'\'' | b'"' | b'{' | b'@' | b'#')
+      || byte.is_ascii_digit();
+    if line_break && starts_statement {
+      return Ok(());
+    }
+    unsupported("enum followed by this", next)
   }
 
   pub(crate) fn variable_declaration(

@@ -67,6 +67,10 @@ pub struct Input<'a, 'f> {
   /// `match` expressions and statements, as original ranges: start, end,
   /// whether a statement (see `subparse`).
   pub matches: &'f [(u32, u32, bool)],
+  /// The `;`s the rewrite wrote, as sorted original offsets. One inside a
+  /// node's location (after a cast) is not part of the node, but ends the
+  /// statement around it.
+  pub written: &'f [u32],
   /// The source type oxc would parse with. `Unambiguous` resolves as oxc
   /// does: a module when the program has `import` or `export`.
   pub source_type: oxc_span::SourceType,
@@ -96,10 +100,12 @@ pub fn convert<'a>(
     lines: input.line_starts,
     comments: std::borrow::Cow::Borrowed(input.comments),
     shifts,
+    written: Vec::new(),
     matches: std::cell::RefCell::new(Vec::new()),
     fn_depth: Cell::new(0),
     in_async: Cell::new(false),
     regular_depth: Cell::new(0),
+    class_init: Cell::new(false),
     module: Cell::new(input.source_type.is_module()),
     refused: Cell::new(None),
   };
@@ -111,6 +117,7 @@ pub fn convert<'a>(
       .collect();
     cx.comments = std::borrow::Cow::Owned(mapped);
   }
+  cx.written = input.written.iter().map(|&at| cx.shift(at)).collect();
   if !input.matches.is_empty() {
     let ranges = input
       .matches
@@ -165,12 +172,16 @@ pub(crate) struct Cx<'a, 'f> {
   /// Where length-changing rewrites end in the original, and the total
   /// growth up to there.
   shifts: Vec<(u32, i64)>,
+  /// `Input::written`, in text offsets.
+  written: Vec<u32>,
   /// The outermost `match`es, parsed (`subparse`): text range and node.
   matches: std::cell::RefCell<Vec<(u32, u32, Option<subparse::Parsed<'a>>)>>,
   /// Functions open around the node being converted, and whether the
   /// innermost is async (for `match`).
   pub(crate) fn_depth: Cell<u32>,
   pub(crate) in_async: Cell<bool>,
+  /// Inside a class field initializer or static block (and no function in it).
+  pub(crate) class_init: Cell<bool>,
   /// Non-arrow functions open (for `new.target`).
   pub(crate) regular_depth: Cell<u32>,
   /// Whether the source type is a module (not a script or unambiguous).
@@ -285,7 +296,11 @@ impl<'a> Cx<'a, '_> {
     let (start, end) = (self.start(loc), self.end(loc));
     // Locations start and end at tokens; only blanked syntax at an edge
     // (an annotation, type arguments) leaves a space there to trim.
-    if start < end && !is_space_byte(self.byte(start)) && !is_space_byte(self.byte(end - 1)) {
+    if start < end
+      && !is_space_byte(self.byte(start))
+      && !is_space_byte(self.byte(end - 1))
+      && !self.is_written(end - 1)
+    {
       return Span::new(start, end);
     }
     self.trim(start, end)
@@ -293,11 +308,24 @@ impl<'a> Cx<'a, '_> {
 
   pub(crate) fn trim(&self, start: u32, end: u32) -> Span {
     let s = self.next_sig(start, end).unwrap_or(start);
-    let e = match self.prev_sig(end) {
+    let mut e = match self.prev_sig(end) {
       Some(last) if last >= s => last + 1,
       _ => end.max(s),
     };
+    // A `;` written after a cast at the end is not the node's.
+    while e > s && self.is_written(e - 1) {
+      e = match self.prev_sig(e - 1) {
+        Some(last) if last >= s => last + 1,
+        _ => s,
+      };
+    }
     Span::new(s, e)
+  }
+
+  /// Whether the rewrite wrote the `;` at `at`.
+  #[inline]
+  pub(crate) fn is_written(&self, at: u32) -> bool {
+    self.byte(at) == b';' && self.written.binary_search(&at).is_ok()
   }
 
   /// The comment containing `offset`, if any.
@@ -436,6 +464,15 @@ impl<'a> Cx<'a, '_> {
   /// is, else copied (escapes).
   /// Notes a reason not to convert the file, found where no error can be
   /// returned.
+  /// Refuses `return`, `yield` and `await` in a class field initializer or
+  /// static block.
+  pub(crate) fn check_class_init(&self, what: &'static str, at: u32) -> R<()> {
+    if self.class_init.get() {
+      return unsupported(what, at);
+    }
+    Ok(())
+  }
+
   pub(crate) fn refuse(&self, what: &'static str, at: u32) {
     if self.refused.get().is_none() {
       self.refused.set(Some(Unsupported { what, at }));

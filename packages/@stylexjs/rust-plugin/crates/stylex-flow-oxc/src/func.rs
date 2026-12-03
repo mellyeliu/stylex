@@ -225,14 +225,27 @@ impl<'a> Cx<'a, '_> {
     ))
   }
 
-  fn enter_function(&self, r#async: bool) -> bool {
+  fn enter_function(&self, r#async: bool) -> (bool, bool) {
     self.fn_depth.set(self.fn_depth.get() + 1);
-    self.in_async.replace(r#async)
+    (
+      self.in_async.replace(r#async),
+      self.class_init.replace(false),
+    )
   }
 
-  fn leave_function(&self, outer_async: bool) {
+  fn leave_function(&self, (outer_async, outer_class_init): (bool, bool)) {
     self.fn_depth.set(self.fn_depth.get() - 1);
     self.in_async.set(outer_async);
+    self.class_init.set(outer_class_init);
+  }
+
+  /// Runs `f` for a class field initializer or static block, where oxc
+  /// refuses `return`, `yield` and `await` of the enclosing function.
+  fn in_class_init<T>(&self, f: impl FnOnce() -> R<T>) -> R<T> {
+    let outer = self.class_init.replace(true);
+    let result = f();
+    self.class_init.set(outer);
+    result
   }
 
   fn component_rest(
@@ -405,7 +418,7 @@ impl<'a> Cx<'a, '_> {
           body.push(element);
         },
         B::StaticBlock(block) => {
-          let (_, statements) = self.statement_list(&block.body, false)?;
+          let (_, statements) = self.in_class_init(|| self.statement_list(&block.body, false))?;
           body.push(ClassElement::StaticBlock(self.alloc(StaticBlock::new(
             self.span(&block.loc),
             statements,
@@ -422,10 +435,17 @@ impl<'a> Cx<'a, '_> {
     let body = self.alloc(ClassBody::new(self.span(&class.body.loc), body, &self.b));
     // A class starts at its first decorator.
     let own = self.span(loc);
-    // (Decorators before `export` belong to the export.)
+    // (Decorators before `export` belong to the export; oxc refuses them on
+    // both sides of it.)
+    let after_export = |d: &Decorator<'a>| {
+      d.span.start >= own.start || !self.slice(d.span.end, own.start).contains("export")
+    };
+    if decorators.iter().any(|d| !after_export(d)) && decorators.iter().any(|d| after_export(d)) {
+      return unsupported("decorators before and after export", own.start);
+    }
     let start = decorators
       .iter()
-      .find(|d| d.span.start < own.start && !self.slice(d.span.end, own.start).contains("export"))
+      .find(|d| d.span.start < own.start && after_export(d))
       .map_or(own.start, |d| d.span.start);
     Ok(Class::new(
       Span::new(start, own.end),
@@ -472,7 +492,7 @@ impl<'a> Cx<'a, '_> {
     r#static: bool,
   ) -> R<ClassElement<'a>> {
     let value = match value {
-      Some(e) => Some(self.expr(e, None)?),
+      Some(e) => Some(self.in_class_init(|| self.expr(e, None))?),
       None => None,
     };
     Ok(ClassElement::PropertyDefinition(self.alloc(

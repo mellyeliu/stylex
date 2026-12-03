@@ -80,12 +80,17 @@ pub(crate) fn convert<'a>(
         .map(|&(start, end)| (start, end, true)),
     )
     .collect();
+  let facts = &rewritten.flow.facts;
+  let mut written: Vec<u32> = facts.semicolons.iter().map(|&(at, _)| at).collect();
+  written.extend_from_slice(&facts.prologue_guards);
+  written.sort_unstable();
   let input = stylex_flow_oxc::Input {
     text,
     line_starts: rewritten.line_starts,
     comments: rewritten.comments,
     edits: rewritten.flow.map.as_ref().map_or(&[], |map| map.edits()),
     matches: &matches,
+    written: &written,
     source_type: crate::oxc_source_type(Dialect::Flow, source_type),
   };
   let program = rewritten.program;
