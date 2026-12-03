@@ -102,7 +102,13 @@ fn run() {
         }
         if let Some(csv) = &csv {
             use std::io::Write;
-            writeln!(csv.borrow_mut(), "{path},{},{}", times[0][iters / 2], times[1][iters / 2]).unwrap();
+            writeln!(
+                csv.borrow_mut(),
+                "{path},{},{}",
+                times[0][iters / 2],
+                times[1][iters / 2]
+            )
+            .unwrap();
         }
         on_total += times[0][iters / 2];
         off_total += times[1][iters / 2];

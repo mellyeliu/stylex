@@ -468,7 +468,7 @@ impl<'a> Cx<'a, '_> {
       _ => None,
     };
     let after_export = |d: &Decorator<'a>| export.is_none_or(|at| d.span.start > at);
-    if decorators.iter().any(|d| !after_export(d)) && decorators.iter().any(|d| after_export(d)) {
+    if decorators.iter().any(|d| !after_export(d)) && decorators.iter().any(&after_export) {
       return unsupported("decorators before and after export", own.start);
     }
     let start = decorators

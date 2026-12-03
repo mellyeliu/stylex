@@ -176,10 +176,7 @@ impl<'a> Cx<'a, '_> {
   pub(crate) fn paren_layers(&self, mut start: u32, mut end: u32) -> Vec<(u32, u32)> {
     let mut layers = Vec::new();
     let len = self.bytes.len() as u32;
-    loop {
-      let Some(open) = self.prev_sig(start) else {
-        break;
-      };
+    while let Some(open) = self.prev_sig(start) {
       if self.byte(open) != b'(' {
         break;
       }
@@ -319,7 +316,7 @@ impl<'a> Cx<'a, '_> {
 
   /// The span of a node whose oxc span runs from its first child (with that
   /// child's parentheses) to its own end.
-  fn from_child(&self, loc: &Loc, first: Span) -> Span {
+  fn cover_from(&self, loc: &Loc, first: Span) -> Span {
     let own = self.span(loc);
     Span::new(own.start.min(first.start), own.end.max(first.end))
   }
@@ -606,7 +603,7 @@ impl<'a> Cx<'a, '_> {
     spread: &ast::expression::SpreadElement<Loc, Loc>,
   ) -> R<SpreadElement<'a>> {
     let argument = self.expr(&spread.argument, None)?;
-    let span = self.from_child(&spread.loc, argument.span());
+    let span = self.cover_from(&spread.loc, argument.span());
     Ok(SpreadElement::new(
       Span::new(self.span(&spread.loc).start, span.end),
       argument,
@@ -651,7 +648,7 @@ impl<'a> Cx<'a, '_> {
     // Flow's location for a method's private key can start at the method:
     // the name is the `#` and the identifier before the end.
     let end = self.span(&name.loc).end;
-    let start = end.checked_sub(name.name.len() as u32 + 1).unwrap_or(0);
+    let start = end.saturating_sub(name.name.len() as u32 + 1);
     if self.byte(start) != b'#' || self.slice(start + 1, end) != &*name.name {
       return unsupported("private name", end);
     }
@@ -671,7 +668,7 @@ impl<'a> Cx<'a, '_> {
     optional: bool,
   ) -> R<MemberExpression<'a>> {
     use ast::expression::member::Property as P;
-    let span = self.from_child(loc, object.span());
+    let span = self.cover_from(loc, object.span());
     Ok(match &member.property {
       P::PropertyIdentifier(id) => MemberExpression::StaticMemberExpression(self.alloc(
         StaticMemberExpression::new(span, object, self.ident_name(id), optional, &self.b),
@@ -696,7 +693,7 @@ impl<'a> Cx<'a, '_> {
     optional: bool,
   ) -> R<CallExpression<'a>> {
     let arguments = self.arguments(&call.arguments)?;
-    let span = self.from_child(loc, callee.span());
+    let span = self.cover_from(loc, callee.span());
     Ok(CallExpression::new(
       span, callee, None, arguments, optional, &self.b,
     ))
@@ -1053,10 +1050,7 @@ impl<'a> Cx<'a, '_> {
           Some(options) => Some(self.expr(options, None)?),
           None => None,
         };
-        let phase = match inner.phase {
-          Some(ast::statement::ImportPhase::Defer) => Some(ImportPhase::Defer),
-          None => None,
-        };
+        let phase = inner.phase.map(|ast::statement::ImportPhase::Defer| ImportPhase::Defer);
         Expression::ImportExpression(self.alloc(ImportExpression::new(
           self.span(loc),
           source,

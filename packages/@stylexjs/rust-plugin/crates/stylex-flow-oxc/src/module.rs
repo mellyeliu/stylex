@@ -97,10 +97,7 @@ impl<'a> Cx<'a, '_> {
       specifiers = Some(list);
     }
     let source = self.string_literal(&decl.source.0, &decl.source.1)?;
-    let phase = match decl.phase {
-      Some(ast::statement::ImportPhase::Defer) => Some(ImportPhase::Defer),
-      None => None,
-    };
+    let phase = decl.phase.map(|ast::statement::ImportPhase::Defer| ImportPhase::Defer);
     Ok(Statement::ImportDeclaration(self.alloc(
       ImportDeclaration::new(
         span,
