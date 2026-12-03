@@ -840,15 +840,35 @@ impl<'a> Cx<'a, '_> {
       },
       X::New { loc, inner } => {
         let callee = self.expr(&inner.callee, None)?;
-        // oxc refuses `new super()` (`new super.x()` is fine).
+        // oxc refuses `new super()` (`new super.x()` is fine), and an
+        // optional chain as the callee (`new a?.b`).
         if matches!(callee, Expression::Super(_)) {
           return unsupported("new super()", callee.span().start);
+        }
+        if matches!(callee, Expression::ChainExpression(_)) {
+          return unsupported("optional chain in new", callee.span().start);
         }
         let arguments = match &inner.arguments {
           Some(list) => self.arguments(list)?,
           None => self.vec(),
         };
         let own = self.span(loc);
+        // With no argument list, what follows in the rewritten text may
+        // extend the callee (`new F<T>.x` reads `new F   .x`), and oxc refuses
+        // an optional chain on it.
+        if inner.arguments.is_none() {
+          let end = own.end.max(callee.span().end);
+          if let Some(next) = self.next_sig(end, self.bytes.len() as u32) {
+            let continues = match self.byte(next) {
+              b'.' | b'[' | b'`' | b'(' => true,
+              b'?' => self.byte(next + 1) == b'.' && !self.byte(next + 2).is_ascii_digit(),
+              _ => false,
+            };
+            if continues {
+              return unsupported("new without arguments followed by this", next);
+            }
+          }
+        }
         Expression::NewExpression(self.alloc(NewExpression::new(
           Span::new(own.start, own.end.max(callee.span().end)),
           callee,

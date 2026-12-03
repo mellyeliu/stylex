@@ -487,11 +487,20 @@ impl<'a> Cx<'a, '_> {
         return unsupported("decorated static block", span.start);
       }
       previous_end = previous_end.max(span.end);
-      let has_value = match element {
-        ClassElement::PropertyDefinition(prop) => prop.value.is_some(),
-        ClassElement::AccessorProperty(prop) => prop.value.is_some(),
+      let (has_value, key) = match element {
+        ClassElement::PropertyDefinition(prop) => {
+          (prop.value.is_some(), (!prop.computed).then_some(&prop.key))
+        },
+        ClassElement::AccessorProperty(prop) => {
+          (prop.value.is_some(), (!prop.computed).then_some(&prop.key))
+        },
         _ => continue,
       };
+      // A field named like a modifier (`static: T` reads `static   `) takes
+      // the next member as what it modifies.
+      let modifier_name = !has_value
+        && matches!(key, Some(PropertyKey::StaticIdentifier(id))
+          if matches!(id.name.as_str(), "static" | "get" | "set" | "async" | "accessor"));
       if self.byte(span.end.saturating_sub(1)) == b';' {
         continue;
       }
@@ -500,6 +509,9 @@ impl<'a> Cx<'a, '_> {
       };
       if next == close || self.byte(next) == b';' {
         continue;
+      }
+      if modifier_name {
+        return unsupported("class field named like a modifier", span.start);
       }
       let line_break =
         self.text[span.end as usize..next as usize].contains(['\n', '\r', '\u{2028}', '\u{2029}']);

@@ -41,7 +41,10 @@ fn run() {
     };
     let iters: usize = flag("--iters").and_then(|v| v.parse().ok()).unwrap_or(0);
     let root = flag("--root").unwrap_or_else(|| "/".into());
+    // Every file is parsed (the pre-parse gate skips files without StyleX);
+    // an options file can turn the gate back on.
     let mut value = serde_json::json!({
+        "__preParseGate": false,
         "dev": false,
         "test": false,
         "unstable_moduleResolution": { "type": "commonJS", "rootDir": root },

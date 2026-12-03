@@ -22,6 +22,8 @@ fn normalize_compact(text: &str) -> String {
 /// Whether the node ids in compact Debug text are set, unique and below the
 /// transform's tag range (`StyleXTransform::is_tag`). Comments' fields are
 /// not node ids.
+static BAD_IDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn node_ids_ok(text: &str) -> bool {
   const OPEN: &str = "node_id: Cell { value: NodeId(";
   let mut seen = std::collections::HashSet::new();
@@ -126,6 +128,7 @@ fn run() {
         let ids_ok = node_ids_ok(&converted_text);
         if !ids_ok {
           println!("BAD-NODE-IDS {path}");
+          BAD_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let same = ids_ok
           && normalize_compact(&format!("{parsed_program:?}"))
@@ -204,8 +207,11 @@ fn run() {
       std::process::exit(1);
     }
   }
-  if different > 0 || accepted > 0 {
-    println!("FAILED: {different} different, {accepted} converted where oxc rejects the text");
+  let bad_ids = BAD_IDS.load(std::sync::atomic::Ordering::Relaxed);
+  if different > 0 || accepted > 0 || bad_ids > 0 {
+    println!(
+      "FAILED: {different} different, {accepted} converted where oxc rejects the text, {bad_ids} with bad node ids"
+    );
     std::process::exit(1);
   }
 }

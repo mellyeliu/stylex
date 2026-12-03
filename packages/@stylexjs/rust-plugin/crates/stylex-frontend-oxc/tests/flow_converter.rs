@@ -469,6 +469,33 @@ fn review_cases_4() {
   converts("class C { m() {} static {} }");
 }
 
+#[test]
+fn review_cases_5() {
+  // A field named like a modifier takes the next member once its
+  // annotation is blanked (`static: T\nx: T;` reads `static   \nx   ;`).
+  refused(
+    "class C {\n  static: T\n  x: T;\n}",
+    "class field named like a modifier",
+  );
+  refused(
+    "class C {\n  get: T\n  x: T;\n}",
+    "class field named like a modifier",
+  );
+  refused(
+    "class C { set: T\n declare y: T;\n m() {} }",
+    "class field named like a modifier",
+  );
+  converts("class C {\n  static: T;\n  get: T;\n  x: T;\n}");
+  // A `new` with no argument list ends where the rewritten text ends it.
+  refused("new F<T>.x;", "new without arguments followed by this");
+  refused("new F<T>[x];", "new without arguments followed by this");
+  refused("new F<T>`x`;", "new without arguments followed by this");
+  refused("new f<T><U>(x);", "new without arguments followed by this");
+  refused("new F<T>?.x;", "new without arguments followed by this");
+  refused("function f(): T { new F`x`?.y; }", "optional chain in new");
+  converts("new F<T>(); new F<T>; (new F<T>).x; new F<T>() ? a : b; new F ?.5 : 1;");
+}
+
 /// A file the converter refuses is refused on every read (the second read
 /// of a text goes through oxc).
 #[test]
