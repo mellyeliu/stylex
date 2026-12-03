@@ -136,3 +136,49 @@ pub fn differential<'a, 'b>(
   );
   Ok((parsed, converted, flow))
 }
+
+/// Per-file cost of the two ways to build the program, for benchmarks: the
+/// minimum over `rounds` of oxc parsing the rewritten text, and of the
+/// converter. `None` when the converter does not handle the file.
+#[doc(hidden)]
+pub fn bench(source: &str, rounds: usize) -> Option<(f64, f64)> {
+  let result = flow::guarded(source, || {
+    flow::rewrite_and(source, |rewritten| {
+      let mut parse = f64::MAX;
+      let mut convert_best = f64::MAX;
+      let mut ok = true;
+      let convert_only = std::env::var_os("CONVERT_ONLY").is_some();
+      for _ in 0..rounds {
+        let allocator = Allocator::default();
+        let text: &str = allocator.alloc_str(&rewritten.flow.text);
+        if convert_only {
+          parse = 0.0;
+        } else {
+        let t = std::time::Instant::now();
+        let ret = crate::parse_source(
+          &allocator,
+          text,
+          crate::oxc_source_type(Dialect::Flow, SourceType::Module),
+          crate::parse_options(true),
+          false,
+        );
+        parse = parse.min(t.elapsed().as_secs_f64());
+        drop(ret);
+        }
+        let allocator = Allocator::default();
+        let t = std::time::Instant::now();
+        let again = Rewritten {
+          program: rewritten.program,
+          flow: rewritten.flow,
+          line_starts: rewritten.line_starts,
+          comments: rewritten.comments,
+        };
+        let converted = convert(&allocator, again, SourceType::Module);
+        convert_best = convert_best.min(t.elapsed().as_secs_f64());
+        ok &= converted.is_ok();
+      }
+      ok.then_some((parse * 1e3, convert_best * 1e3))
+    })
+  });
+  result.ok().and_then(|(_, r)| r)
+}

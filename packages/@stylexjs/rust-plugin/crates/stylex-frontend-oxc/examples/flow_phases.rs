@@ -15,6 +15,11 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 fn main() {
+  // The compiler parses on a 256 MiB stack (as `with_large_stack` gives it).
+  std::thread::Builder::new().stack_size(512 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+fn run() {
   let list = std::env::args().nth(1).expect("file list");
   let files: Vec<String> = std::fs::read_to_string(list)
     .unwrap()
@@ -22,10 +27,10 @@ fn main() {
     .filter_map(|p| std::fs::read_to_string(p).ok())
     .collect();
   let rounds = 7;
-  let (mut whole, mut js, mut blank, mut oxc_only, mut fp) = (vec![], vec![], vec![], vec![], vec![]);
+  let (mut whole, mut js, mut blank, mut oxc_only, mut fp, mut scan) = (vec![], vec![], vec![], vec![], vec![], vec![]);
   let (mut fast, mut flowed, mut failed) = (0, 0, 0);
   for (i, src) in files.iter().enumerate() {
-    let (mut a, mut b, mut c, mut d, mut e) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut a, mut b, mut c, mut d, mut e, mut f) = (vec![], vec![], vec![], vec![], vec![], vec![]);
     for _ in 0..rounds {
       // Defeat the per-thread cache.
       let _ = flow::to_javascript_cached(&files[(i + 1) % files.len()]);
@@ -54,6 +59,9 @@ fn main() {
       });
       e.push(parsed);
       let t = Instant::now();
+      let _ = stylex_frontend_oxc::testing::limits_scan(src);
+      f.push(t.elapsed().as_secs_f64() * 1e3);
+      let t = Instant::now();
       let rw = flow::to_javascript(src);
       c.push(t.elapsed().as_secs_f64() * 1e3);
       if let Ok(rw) = rw {
@@ -77,19 +85,21 @@ fn main() {
     js.push(median(b));
     blank.push(median(c));
     fp.push(median(e));
+    scan.push(median(f));
     if !d.is_empty() {
       oxc_only.push(median(d));
     }
   }
   let mean = |v: &Vec<f64>| v.iter().sum::<f64>() / v.len().max(1) as f64;
   println!(
-    "files {} fast {fast} flow {flowed} failed {failed}\nmean ms/file: whole Flow parse {:.4} | JS attempt {:.4} | flow parse+blank {:.4} | oxc parse of blanked {:.4} | flow_parser parse only (incl. drop) {:.4}",
+    "files {} fast {fast} flow {flowed} failed {failed}\nmean ms/file: whole Flow parse {:.4} | JS attempt {:.4} | flow parse+blank {:.4} | oxc parse of blanked {:.4} | flow_parser parse only (incl. drop) {:.4} | limits scan {:.4}",
     files.len(),
     mean(&whole),
     mean(&js),
     mean(&blank),
     mean(&oxc_only),
-    mean(&fp)
+    mean(&fp),
+    mean(&scan)
   );
 }
 

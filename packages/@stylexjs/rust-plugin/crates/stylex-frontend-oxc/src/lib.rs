@@ -144,6 +144,10 @@ pub mod testing {
     super::parse_options(false)
   }
 
+  pub fn limits_scan(source: &str) -> bool {
+    super::limits::scan(source, true).is_ok()
+  }
+
   pub fn source_type(
     dialect: super::Dialect,
     source_type: super::SourceType,
@@ -300,6 +304,33 @@ fn flow_pragma_comment(ret: &oxc_parser::ParserReturn<'_>, source: &str) -> Opti
     .then_some(comment)
 }
 
+/// The comment a JavaScript file starts with (after a byte order mark, a
+/// hashbang line and whitespace), when it says `@flow`: the first comment
+/// oxc's Flow check reads.
+fn leading_flow_pragma(source: &str, source_type: oxc_span::SourceType) -> Option<oxc_span::Span> {
+  if !source_type.is_javascript() {
+    return None;
+  }
+  let mut rest = source.strip_prefix('\u{FEFF}').unwrap_or(source);
+  if rest.starts_with("#!") {
+    rest = &rest[rest.find(['\n', '\r', '\u{2028}', '\u{2029}'])?..];
+  }
+  let rest = rest.trim_start_matches(|c: char| {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{A0}' | '\u{FEFF}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
+  });
+  let start = source.len() - rest.len();
+  let len = if let Some(body) = rest.strip_prefix("/*") {
+    body.find("*/")? + 4
+  } else if rest.starts_with("//") {
+    rest.find(['\n', '\r', '\u{2028}', '\u{2029}']).unwrap_or(rest.len())
+  } else {
+    return None;
+  };
+  rest[..len]
+    .contains("@flow")
+    .then(|| oxc_span::Span::new(start as u32, (start + len) as u32))
+}
+
 /// The offset of a raw `>` or `}` in JSX text that oxc refused (Babel 7 accepts them as text).
 fn raw_jsx_text_char(error: &oxc_diagnostics::OxcDiagnostic, text: &str) -> Option<usize> {
   if !error
@@ -334,19 +365,35 @@ pub(crate) fn parse_source<'a>(
       parser.parse()
     }
   };
-  let mut ret = parse(allocator, source);
   // oxc reports any error in a file whose first comment says `@flow` as only
   // "Flow is not supported". The text is parsed again with the pragma
   // spelled otherwise, for the real errors (and the raw characters below).
-  let mut text = source;
-  if let Some(pragma) = flow_pragma_comment(&ret, source) {
+  // A file that starts with such a comment is parsed that way at once: the
+  // comment's spelling changes nothing else, so the result is the same
+  // without the failed first parse.
+  let unflag = |pragma: oxc_span::Span| -> &'a str {
     let mut unflagged = source.to_owned();
     let comment = &source[pragma.start as usize..pragma.end as usize];
     for (at, _) in comment.match_indices("@flow") {
       let at = pragma.start as usize + at + 1;
       unflagged.replace_range(at..at + 1, "F");
     }
-    text = allocator.alloc_str(&unflagged);
+    allocator.alloc_str(&unflagged)
+  };
+  let mut text = source;
+  let mut ret = match leading_flow_pragma(source, source_type) {
+    Some(pragma) => {
+      text = unflag(pragma);
+      let mut ret = parse(allocator, text);
+      ret.program.source_text = source;
+      ret
+    },
+    None => parse(allocator, source),
+  };
+  if text == source
+    && let Some(pragma) = flow_pragma_comment(&ret, source)
+  {
+    text = unflag(pragma);
     ret = parse(allocator, text);
     ret.program.source_text = source;
   }

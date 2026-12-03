@@ -183,6 +183,13 @@ pub(crate) fn depth_check() -> R<()> {
   Ok(())
 }
 
+/// An ASCII space or line break, or a byte of a non-ASCII character (which
+/// may be whitespace): the bytes `span` checks before trimming.
+#[inline]
+fn is_space_byte(byte: u8) -> bool {
+  matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) || byte >= 0x80
+}
+
 pub(crate) fn unsupported<T>(what: &'static str, at: u32) -> R<T> {
   Err(Unsupported { what, at })
 }
@@ -239,8 +246,18 @@ impl<'a> Cx<'a, '_> {
   /// A location's span, trimmed to its first and last significant byte in
   /// the blanked text (blanked syntax and trivia at either end fall outside,
   /// as they fall outside oxc's span).
+  #[inline]
   pub(crate) fn span(&self, loc: &Loc) -> Span {
-    self.trim(self.start(loc), self.end(loc))
+    let (start, end) = (self.start(loc), self.end(loc));
+    // Locations start and end at tokens; only blanked syntax at an edge
+    // (an annotation, type arguments) leaves a space there to trim.
+    if start < end
+      && !is_space_byte(self.byte(start))
+      && !is_space_byte(self.byte(end - 1))
+    {
+      return Span::new(start, end);
+    }
+    self.trim(start, end)
   }
 
   pub(crate) fn trim(&self, start: u32, end: u32) -> Span {
@@ -261,65 +278,86 @@ impl<'a> Cx<'a, '_> {
   }
 
   /// The first offset at or after `from` (before `limit`) outside comments
-  /// that is not whitespace.
+  /// that is not whitespace. `from` must be outside comments (callers pass
+  /// token boundaries).
+  #[inline]
   pub(crate) fn next_sig(&self, from: u32, limit: u32) -> Option<u32> {
     let limit = limit.min(self.bytes.len() as u32);
     let mut i = from;
-    if let Some((_, end)) = self.comment_at(i) {
-      i = end;
-    }
     while i < limit {
       let byte = self.bytes[i as usize];
-      if byte == b'/' {
-        if let Some((_, end)) = self.comment_at(i) {
-          i = end;
-          continue;
-        }
-        return Some(i);
-      }
-      match js_space_len(&self.bytes[i as usize..]) {
-        0 => return Some(i),
-        len => i += len,
+      match byte {
+        b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C => i += 1,
+        b'/' => match self.comment_at(i) {
+          Some((_, end)) => i = end,
+          None => return Some(i),
+        },
+        0..0x80 => return Some(i),
+        _ => match js_space_len(&self.bytes[i as usize..]) {
+          0 => return Some(i),
+          len => i += len,
+        },
       }
     }
     None
   }
 
   /// The last byte before `before` outside comments that is not whitespace
-  /// (the last byte of its character).
+  /// (the last byte of its character). `before` must be outside comments.
+  #[inline]
   pub(crate) fn prev_sig(&self, before: u32) -> Option<u32> {
     let mut i = before.min(self.bytes.len() as u32);
+    // Past a line break, a character may end a line comment.
+    let mut crossed_line = false;
     while i > 0 {
+      // Blanked syntax leaves runs of spaces.
+      while i >= 8 && self.bytes[i as usize - 8..i as usize] == *b"        " {
+        i -= 8;
+      }
+      if i == 0 {
+        break;
+      }
       i -= 1;
       let byte = self.bytes[i as usize];
-      if byte == b'/' || byte == b'*' {
-        if let Some((start, _)) = self.comment_at(i) {
-          i = start;
+      match byte {
+        b' ' | b'\t' | 0x0B | 0x0C => continue,
+        b'\n' | b'\r' => {
+          crossed_line = true;
           continue;
-        }
-      }
-      if byte < 0x80 {
-        if !matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) {
-          // A line comment ends before its line break; its last byte may
-          // be any character.
+        },
+        b'/' => {
+          // The end of a block comment (or a line comment ending in `/`).
           if let Some((start, _)) = self.comment_at(i) {
             i = start;
             continue;
           }
           return Some(i);
-        }
-        continue;
-      }
-      let last = i;
-      while i > 0 && self.bytes[i as usize] & 0xC0 == 0x80 {
-        i -= 1;
-      }
-      if js_space_len(&self.bytes[i as usize..]) == 0 {
-        if let Some((start, _)) = self.comment_at(i) {
-          i = start;
-          continue;
-        }
-        return Some(last);
+        },
+        0..0x80 => {
+          if crossed_line && let Some((start, _)) = self.comment_at(i) {
+            i = start;
+            continue;
+          }
+          return Some(i);
+        },
+        _ => {
+          let last = i;
+          while i > 0 && self.bytes[i as usize] & 0xC0 == 0x80 {
+            i -= 1;
+          }
+          let len = js_space_len(&self.bytes[i as usize..]);
+          if len != 0 {
+            if len == 3 && self.bytes[i as usize + 2] >= 0xA8 && self.bytes[i as usize] == 0xE2 && self.bytes[i as usize + 1] == 0x80 && self.bytes[i as usize + 2] <= 0xA9 {
+              crossed_line = true;
+            }
+            continue;
+          }
+          if crossed_line && let Some((start, _)) = self.comment_at(i) {
+            i = start;
+            continue;
+          }
+          return Some(last);
+        },
       }
     }
     None
