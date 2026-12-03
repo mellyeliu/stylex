@@ -18,6 +18,7 @@ mod early_errors;
 pub mod emit;
 pub mod flow;
 pub mod flow_ast;
+pub mod flow_converter;
 pub mod frame;
 mod limits;
 pub mod line_index;
@@ -420,17 +421,24 @@ pub fn parse_program<'a>(
     Err(error) => error,
   };
   // Through Flow's parser: its Flow-only syntax is blanked (`flow`), then oxc
-  // parses the JavaScript that is left.
-  match flow::to_javascript_cached(source) {
-    Ok(rewritten) => {
-      let text: &'a str = allocator.alloc_str(&rewritten.text);
+  // parses the JavaScript that is left, or the converter builds the same
+  // program from Flow's AST (`flow_converter`).
+  match flow_converter::read(allocator, source, source_type) {
+    Ok((rewritten, converted)) => {
       let map = rewritten.map.clone();
       // `export type` makes a file a module; blanked, it no longer shows.
       let source_type = match source_type {
         SourceType::Unambiguous if rewritten.facts.type_only_module_syntax => SourceType::Module,
         other => other,
       };
-      parse_checked(allocator, text, dialect, source_type, Some(rewritten)).map_err(|mut error| {
+      let result = match converted {
+        Some(program) => finish_converted(allocator, program, dialect, rewritten),
+        None => {
+          let text: &'a str = allocator.alloc_str(&rewritten.text);
+          parse_checked(allocator, text, dialect, source_type, Some(rewritten))
+        },
+      };
+      result.map_err(|mut error| {
         if let Some(map) = &map {
           error.start = map.original(error.start as u32) as usize;
           error.end = map.original(error.end as u32) as usize;
@@ -496,24 +504,58 @@ fn parse_checked<'a>(
   if let Some(error) = ret.diagnostics.iter().find(|error| !tolerated(error)) {
     return Err(parse_error(error, source.len()));
   }
+  finish_checked(source, dialect, ret.program, ret.tokens, past_bounds, guarded, flow)
+}
+
+/// A program the converter built from Flow's AST (the one oxc parses from
+/// the rewritten text), through the checks `parse_checked` makes after
+/// parsing.
+fn finish_converted<'a>(
+  allocator: &'a Allocator,
+  program: oxc_ast::ast::Program<'a>,
+  dialect: Dialect,
+  flow: flow::FlowSource,
+) -> Result<ParsedProgram<'a>, ParseError> {
+  let source = program.source_text;
+  let past_bounds = match limits::scan(source, has_jsx(dialect)) {
+    Ok(()) => false,
+    Err(_) => {
+      limits::scan_parse_only(source, has_jsx(dialect))
+        .map_err(|at| ParseError::resource_limit(at, at))?;
+      true
+    },
+  };
+  let tokens = oxc_allocator::Vec::new_in(&oxc_ast::builder::AstBuilder::new(allocator));
+  finish_checked(source, dialect, program, tokens, past_bounds, false, Some(flow))
+}
+
+fn finish_checked<'a>(
+  source: &'a str,
+  dialect: Dialect,
+  program: oxc_ast::ast::Program<'a>,
+  tokens: oxc_allocator::Vec<'a, oxc_parser::Token>,
+  past_bounds: bool,
+  guarded: bool,
+  flow: Option<flow::FlowSource>,
+) -> Result<ParsedProgram<'a>, ParseError> {
   if past_bounds {
     return Ok(ParsedProgram {
-      program: ret.program,
-      tokens: ret.tokens,
+      program,
+      tokens,
       source_type: SourceType::Module,
       past_bounds,
       flow,
     });
   }
   if guarded {
-    if let Some(span) = flow_keyword_before_line_break(&ret.tokens, source) {
+    if let Some(span) = flow_keyword_before_line_break(&tokens, source) {
       return Err(ParseError {
         message: GUARD_KEYWORD.into(),
         start: span.start as usize,
         end: span.end as usize,
       });
     }
-    if let Some(span) = flow_type_argument_tokens(&ret.tokens) {
+    if let Some(span) = flow_type_argument_tokens(&tokens) {
       return Err(ParseError {
         message: FLOW_TYPE_ARGUMENTS.into(),
         start: span.start as usize,
@@ -524,14 +566,14 @@ fn parse_checked<'a>(
   {
     use oxc_ast_visit::Visit;
     let mut early =
-      early_errors::EarlyErrors::new(source, dialect, ret.program.source_type.is_module());
-    early.visit_program(&ret.program);
+      early_errors::EarlyErrors::new(source, dialect, program.source_type.is_module());
+    early.visit_program(&program);
     if early.depth.exceeded.is_some() {
       // Past the bounds of the walks after parsing: the caller reports the
       // nesting budget the program exceeds.
       return Ok(ParsedProgram {
-        program: ret.program,
-        tokens: ret.tokens,
+        program,
+        tokens,
         source_type: SourceType::Module,
         past_bounds: true,
         flow,
@@ -545,14 +587,14 @@ fn parse_checked<'a>(
       });
     }
   }
-  let resolved = if ret.program.source_type.is_module() {
+  let resolved = if program.source_type.is_module() {
     SourceType::Module
   } else {
     SourceType::Script
   };
   Ok(ParsedProgram {
-    program: ret.program,
-    tokens: ret.tokens,
+    program,
+    tokens,
     source_type: resolved,
     past_bounds: false,
     flow,

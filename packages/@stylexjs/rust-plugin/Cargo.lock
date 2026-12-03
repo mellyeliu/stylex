@@ -2373,6 +2373,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "stylex_flow_oxc"
+version = "0.19.2"
+dependencies = [
+ "flow_parser",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_span",
+ "oxc_str",
+ "oxc_syntax",
+]
+
+[[package]]
 name = "stylex_frontend_oxc"
 version = "0.19.2"
 dependencies = [
@@ -2393,6 +2405,7 @@ dependencies = [
  "pretty_assertions",
  "rustc-hash",
  "serde_json",
+ "stylex_flow_oxc",
  "stylex_stack",
  "swc_malloc",
  "unicode-width",

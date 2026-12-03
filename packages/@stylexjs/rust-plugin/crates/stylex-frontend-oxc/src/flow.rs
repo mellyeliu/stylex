@@ -392,6 +392,12 @@ pub struct OffsetMap {
 }
 
 impl OffsetMap {
+  /// The rewrites: start in the rewritten text, length there, start in the
+  /// original, length there.
+  pub fn edits(&self) -> &[(u32, u32, u32, u32)] {
+    &self.edits
+  }
+
   /// The original offset of `offset` in the rewritten text. An offset inside
   /// a rewritten keyword maps into the original keyword, clamped to its end.
   pub fn original(&self, offset: u32) -> u32 {
@@ -527,27 +533,56 @@ impl Lines {
 /// the emitter's and the code frame's reparses of the authored text), and
 /// Flow's parser is most of the cost of each read.
 pub fn to_javascript_cached(source: &str) -> Result<FlowSource, FlowError> {
-  thread_local! {
-    static LAST: std::cell::RefCell<Option<(Box<str>, FlowSource)>> =
-      const { std::cell::RefCell::new(None) };
+  if let Some(flow) = cached(source) {
+    return Ok(flow);
   }
-  let hit = LAST.with(|last| {
+  let flow = to_javascript(source)?;
+  remember(source, &flow);
+  Ok(flow)
+}
+
+thread_local! {
+  static LAST: std::cell::RefCell<Option<(Box<str>, FlowSource)>> =
+    const { std::cell::RefCell::new(None) };
+}
+
+/// The rewrite of `source` remembered on this thread, if it is the last text
+/// read.
+pub(crate) fn cached(source: &str) -> Option<FlowSource> {
+  LAST.with(|last| {
     last
       .borrow()
       .as_ref()
       .filter(|(text, _)| **text == *source)
       .map(|(_, flow)| flow.clone())
-  });
-  if let Some(flow) = hit {
-    return Ok(flow);
-  }
-  let flow = to_javascript(source)?;
+  })
+}
+
+pub(crate) fn remember(source: &str, flow: &FlowSource) {
   LAST.with(|last| *last.borrow_mut() = Some((source.into(), flow.clone())));
-  Ok(flow)
 }
 
 /// Rewrites Flow `source` as JavaScript for oxc (see the module docs).
 pub fn to_javascript(source: &str) -> Result<FlowSource, FlowError> {
+  guarded(source, || rewrite_and(source, |_| ()).map(|(flow, ())| flow))
+}
+
+/// What [`rewrite_and`] hands its callback while Flow's AST is alive.
+pub(crate) struct Rewritten<'r> {
+  pub program: &'r ast::Program<Loc, Loc>,
+  pub flow: &'r FlowSource,
+  pub line_starts: &'r [u32],
+  /// The comments left in the rewritten text, sorted.
+  pub comments: &'r [(u32, u32)],
+}
+
+/// Runs `f` on a stack sized for `source`, with Flow's parser's depth
+/// guard: past the bounds, or with too little stack left, the input is too
+/// deep.
+pub(crate) fn guarded<T>(
+  source: &str,
+  f: impl FnOnce() -> Result<T, FlowError>,
+) -> Result<T, FlowError> {
   // Flow's parser and the rewrite recurse per level of nesting, like oxc:
   // the same pre-parse bound applies. Past it, or with less than
   // `flow_parser::depth::RED_ZONE` of stack left in either, the input is
@@ -558,7 +593,7 @@ pub fn to_javascript(source: &str) -> Result<FlowSource, FlowError> {
   // two bytes of source. Run on a stack that holds that many frames.
   let stack = STACK_PER_BYTE * source.len() + (16 << 20);
   let rewritten = stylex_stack::maybe_grow(stack, stack, || {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rewrite(source)))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
   });
   match rewritten {
     Ok(result) => result,
@@ -578,7 +613,12 @@ pub fn to_javascript(source: &str) -> Result<FlowSource, FlowError> {
 /// byte; this leaves a margin.
 const STACK_PER_BYTE: usize = 128;
 
-fn rewrite(source: &str) -> Result<FlowSource, FlowError> {
+/// Rewrites `source`, then calls `after` with the result while Flow's AST
+/// is still alive.
+pub(crate) fn rewrite_and<T>(
+  source: &str,
+  after: impl FnOnce(Rewritten<'_>) -> T,
+) -> Result<(FlowSource, T), FlowError> {
   let lines = Lines::new(source);
   let (program, errors) =
     flow_parser::parse_program_without_file(false, None, Some(parse_options()), Ok(source));
@@ -621,7 +661,15 @@ fn rewrite(source: &str) -> Result<FlowSource, FlowError> {
   if let Some(error) = blanker.error {
     return Err(error);
   }
-  blanker.finish()
+  let comments = blanker.comments.clone();
+  let flow = blanker.finish()?;
+  let out = after(Rewritten {
+    program: &program,
+    flow: &flow,
+    line_starts: &lines.starts,
+    comments: &comments,
+  });
+  Ok((flow, out))
 }
 
 struct Blanker<'a> {

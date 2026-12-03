@@ -1,0 +1,20 @@
+[package]
+name = "stylex_flow_oxc"
+description = "Converts Flow's parser AST (flow_parser) into oxc's AST for the StyleX compiler"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+oxc_allocator = "=0.158.0"
+oxc_ast = "=0.158.0"
+oxc_span = "=0.158.0"
+oxc_syntax = "=0.158.0"
+oxc_str = "=0.158.0"
+# Flow's parser (crates/flow-parser, MIT): the AST this crate converts.
+flow_parser = { path = "../flow-parser" }
+
+[lints]
+workspace = true

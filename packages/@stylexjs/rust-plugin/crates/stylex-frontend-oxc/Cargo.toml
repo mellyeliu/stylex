@@ -23,6 +23,8 @@ dragonbox_ecma = "0.1.12"
 # Flow's parser (crates/flow-parser): Flow input is read with it and its
 # Flow-only syntax blanked before oxc parses it (src/flow.rs).
 flow_parser = { path = "../flow-parser" }
+# Builds the oxc program straight from Flow's AST, without the reparse.
+stylex_flow_oxc = { path = "../stylex-flow-oxc" }
 rustc-hash = { workspace = true }
 indexmap = "2.10.0"
 unicode-width = "0.2.1"

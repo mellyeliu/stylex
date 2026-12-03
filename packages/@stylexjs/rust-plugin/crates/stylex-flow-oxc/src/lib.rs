@@ -1,0 +1,422 @@
+//! Converts the AST of Flow's parser (`flow_parser`) into oxc's AST.
+//!
+//! The StyleX compiler reads Flow by blanking its Flow-only syntax to spaces
+//! (`stylex_frontend_oxc::flow`) and parsing that copy with oxc. This crate
+//! builds the same oxc [`Program`] straight from the AST Flow's parser already
+//! made, so the second parse goes away.
+//!
+//! The contract is exact: the program equals the one oxc parses from the
+//! blanked copy, node for node, span for span (node ids aside, which only
+//! have to be unique). Spans index the blanked copy, which has the original's
+//! offsets. Everything after the parse (early errors, binding, restoring Flow
+//! types as opaque nodes, emission) is unchanged.
+//!
+//! A construct the converter does not handle returns [`Unsupported`]; the
+//! caller then parses the blanked copy with oxc as before.
+
+use std::cell::Cell;
+
+use flow_parser::ast;
+use flow_parser::loc::Loc;
+use oxc_allocator::{Allocator, Box as ArenaBox, GetAllocator, Vec as ArenaVec};
+use oxc_ast::ast::*;
+use oxc_ast::builder::{AstBuild, GetAstBuilder};
+use oxc_span::Span;
+use oxc_str::Ident;
+use oxc_syntax::node::NodeId;
+
+mod expr;
+mod func;
+mod jsx;
+mod module;
+mod pat;
+mod stmt;
+
+/// A construct the converter does not handle: what, and where (a byte offset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsupported {
+  pub what: &'static str,
+  pub at: u32,
+}
+
+impl std::fmt::Display for Unsupported {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{} at {}", self.what, self.at)
+  }
+}
+
+pub(crate) type R<T> = Result<T, Unsupported>;
+
+/// What the converter reads besides Flow's AST.
+pub struct Input<'a, 'f> {
+  /// The blanked copy oxc would parse: Flow-only syntax replaced by spaces,
+  /// same length as the original (no length-changing rewrite). The program's
+  /// `source_text` and the strings it borrows come from it.
+  pub text: &'a str,
+  /// Byte offsets of line starts, with Flow's line breaks (`\n`, `\r\n`,
+  /// `\r`, U+2028, U+2029). Flow locations are line and byte column.
+  pub line_starts: &'f [u32],
+  /// The comments oxc sees, sorted: start, end, as offsets in the original
+  /// text.
+  pub comments: &'f [(u32, u32)],
+  /// The length-changing rewrites (`hook` to `function`), sorted: start in
+  /// `text`, length there, start in the original, length there. Original
+  /// offsets after one shift by the difference.
+  pub edits: &'f [(u32, u32, u32, u32)],
+  /// The source type oxc would parse with. `Unambiguous` resolves as oxc
+  /// does: a module when the program has `import` or `export`.
+  pub source_type: oxc_span::SourceType,
+}
+
+/// Converts `program` (Flow's parse of the original text) into the oxc
+/// program oxc parses from `input.text`.
+pub fn convert<'a>(
+  allocator: &'a Allocator,
+  program: &ast::Program<Loc, Loc>,
+  input: &Input<'a, '_>,
+) -> Result<Program<'a>, Unsupported> {
+  // Original offsets past each rewrite move by its growth.
+  let mut shifts = Vec::with_capacity(input.edits.len());
+  let mut delta: i64 = 0;
+  for &(_, new_len, old_start, old_len) in input.edits {
+    delta += i64::from(new_len) - i64::from(old_len);
+    shifts.push((old_start + old_len, delta));
+  }
+  let mut cx = Cx {
+    b: Builder {
+      allocator,
+      next: Cell::new(1),
+    },
+    text: input.text,
+    bytes: input.text.as_bytes(),
+    lines: input.line_starts,
+    comments: std::borrow::Cow::Borrowed(input.comments),
+    shifts,
+  };
+  if !cx.shifts.is_empty() {
+    let mapped: Vec<(u32, u32)> = input
+      .comments
+      .iter()
+      .map(|&(start, end)| (cx.shift(start), cx.shift(end)))
+      .collect();
+    cx.comments = std::borrow::Cow::Owned(mapped);
+  }
+  cx.program(program, input.source_type)
+}
+
+/// Assigns node ids in construction order, from 1 (as oxc's parser does).
+pub(crate) struct Builder<'a> {
+  allocator: &'a Allocator,
+  next: Cell<usize>,
+}
+
+impl<'a> AstBuild<'a> for Builder<'a> {
+  #[inline]
+  fn node_id(&self) -> NodeId {
+    let index = self.next.get();
+    self.next.set(index + 1);
+    NodeId::new(index)
+  }
+}
+
+impl<'a> GetAstBuilder<'a> for Builder<'a> {
+  type Builder = Self;
+
+  #[inline]
+  fn builder(&self) -> &Self {
+    self
+  }
+}
+
+impl<'a> GetAllocator<'a> for Builder<'a> {
+  #[inline]
+  fn allocator(&self) -> &'a Allocator {
+    self.allocator
+  }
+}
+
+pub(crate) struct Cx<'a, 'f> {
+  pub(crate) b: Builder<'a>,
+  pub(crate) text: &'a str,
+  pub(crate) bytes: &'a [u8],
+  lines: &'f [u32],
+  comments: std::borrow::Cow<'f, [(u32, u32)]>,
+  /// Where length-changing rewrites end in the original, and the total
+  /// growth up to there.
+  shifts: Vec<(u32, i64)>,
+}
+
+/// The byte length of the JavaScript whitespace or line terminator `bytes`
+/// starts with, 0 if it starts with something else.
+pub(crate) fn js_space_len(bytes: &[u8]) -> u32 {
+  let Some(&first) = bytes.first() else {
+    return 0;
+  };
+  if first < 0x80 {
+    return u32::from(matches!(first, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C));
+  }
+  let len = match first {
+    0xC0..=0xDF => 2,
+    0xE0..=0xEF => 3,
+    _ => return 0,
+  };
+  let Some(c) = bytes
+    .get(..len)
+    .and_then(|b| std::str::from_utf8(b).ok())
+    .and_then(|s| s.chars().next())
+  else {
+    return 0;
+  };
+  let space = matches!(
+    c,
+    '\u{A0}' | '\u{FEFF}' | '\u{1680}' | '\u{2000}'
+      ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+  );
+  if space { len as u32 } else { 0 }
+}
+
+/// Stops before the stack runs out (Flow's parser's guard: it unwinds, and
+/// the caller treats that as input too deep).
+#[inline]
+pub(crate) fn depth_check() -> R<()> {
+  flow_parser::depth::check();
+  Ok(())
+}
+
+pub(crate) fn unsupported<T>(what: &'static str, at: u32) -> R<T> {
+  Err(Unsupported { what, at })
+}
+
+impl<'a> Cx<'a, '_> {
+  #[inline]
+  pub(crate) fn alloc<T>(&self, value: T) -> ArenaBox<'a, T> {
+    ArenaBox::new_in(value, &self.b)
+  }
+
+  #[inline]
+  pub(crate) fn vec<T>(&self) -> ArenaVec<'a, T> {
+    ArenaVec::new_in(&self.b)
+  }
+
+  #[inline]
+  pub(crate) fn vec_with<T>(&self, capacity: usize) -> ArenaVec<'a, T> {
+    ArenaVec::with_capacity_in(capacity, &self.b)
+  }
+
+  /// The byte offset of a Flow position (1-based line, byte column).
+  #[inline]
+  pub(crate) fn off(&self, pos: &flow_parser::loc::Position) -> u32 {
+    if pos.line <= 0 {
+      return 0;
+    }
+    let original = self.lines.get(pos.line as usize - 1).copied().unwrap_or(0) + pos.column.max(0) as u32;
+    self.shift(original)
+  }
+
+  /// The offset in the text of an original offset.
+  #[inline]
+  fn shift(&self, original: u32) -> u32 {
+    if self.shifts.is_empty() {
+      return original;
+    }
+    let index = self.shifts.partition_point(|&(end, _)| end <= original);
+    match index.checked_sub(1) {
+      Some(i) => (i64::from(original) + self.shifts[i].1) as u32,
+      None => original,
+    }
+  }
+
+  #[inline]
+  pub(crate) fn start(&self, loc: &Loc) -> u32 {
+    self.off(&loc.start)
+  }
+
+  #[inline]
+  pub(crate) fn end(&self, loc: &Loc) -> u32 {
+    self.off(&loc.end)
+  }
+
+  /// A location's span, trimmed to its first and last significant byte in
+  /// the blanked text (blanked syntax and trivia at either end fall outside,
+  /// as they fall outside oxc's span).
+  pub(crate) fn span(&self, loc: &Loc) -> Span {
+    self.trim(self.start(loc), self.end(loc))
+  }
+
+  pub(crate) fn trim(&self, start: u32, end: u32) -> Span {
+    let s = self.next_sig(start, end).unwrap_or(start);
+    let e = match self.prev_sig(end) {
+      Some(last) if last >= s => last + 1,
+      _ => end.max(s),
+    };
+    Span::new(s, e)
+  }
+
+  /// The comment containing `offset`, if any.
+  #[inline]
+  pub(crate) fn comment_at(&self, offset: u32) -> Option<(u32, u32)> {
+    let index = self.comments.partition_point(|&(start, _)| start <= offset);
+    let (start, end) = *self.comments.get(index.checked_sub(1)?)?;
+    (offset < end).then_some((start, end))
+  }
+
+  /// The first offset at or after `from` (before `limit`) outside comments
+  /// that is not whitespace.
+  pub(crate) fn next_sig(&self, from: u32, limit: u32) -> Option<u32> {
+    let limit = limit.min(self.bytes.len() as u32);
+    let mut i = from;
+    if let Some((_, end)) = self.comment_at(i) {
+      i = end;
+    }
+    while i < limit {
+      let byte = self.bytes[i as usize];
+      if byte == b'/' {
+        if let Some((_, end)) = self.comment_at(i) {
+          i = end;
+          continue;
+        }
+        return Some(i);
+      }
+      match js_space_len(&self.bytes[i as usize..]) {
+        0 => return Some(i),
+        len => i += len,
+      }
+    }
+    None
+  }
+
+  /// The last byte before `before` outside comments that is not whitespace
+  /// (the last byte of its character).
+  pub(crate) fn prev_sig(&self, before: u32) -> Option<u32> {
+    let mut i = before.min(self.bytes.len() as u32);
+    while i > 0 {
+      i -= 1;
+      let byte = self.bytes[i as usize];
+      if byte == b'/' || byte == b'*' {
+        if let Some((start, _)) = self.comment_at(i) {
+          i = start;
+          continue;
+        }
+      }
+      if byte < 0x80 {
+        if !matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) {
+          // A line comment ends before its line break; its last byte may
+          // be any character.
+          if let Some((start, _)) = self.comment_at(i) {
+            i = start;
+            continue;
+          }
+          return Some(i);
+        }
+        continue;
+      }
+      let last = i;
+      while i > 0 && self.bytes[i as usize] & 0xC0 == 0x80 {
+        i -= 1;
+      }
+      if js_space_len(&self.bytes[i as usize..]) == 0 {
+        if let Some((start, _)) = self.comment_at(i) {
+          i = start;
+          continue;
+        }
+        return Some(last);
+      }
+    }
+    None
+  }
+
+  #[inline]
+  pub(crate) fn byte(&self, at: u32) -> u8 {
+    self.bytes.get(at as usize).copied().unwrap_or(0)
+  }
+
+  /// `text[start..end]` as an arena string borrowed from the blanked text.
+  #[inline]
+  pub(crate) fn slice(&self, start: u32, end: u32) -> &'a str {
+    &self.text[start as usize..end as usize]
+  }
+
+  /// An identifier name: borrowed from the text when it is spelled there as
+  /// is, else copied (escapes).
+  pub(crate) fn ident(&self, name: &str, span: Span) -> Ident<'a> {
+    let written = self.text.get(span.start as usize..span.end as usize);
+    match written {
+      Some(written) if written == name => Ident::from(written),
+      _ => Ident::from_str_in(name, &self.b),
+    }
+  }
+
+  pub(crate) fn ident_ref(&self, id: &ast::Identifier<Loc, Loc>) -> IdentifierReference<'a> {
+    let span = self.span(&id.loc);
+    IdentifierReference::new(span, self.ident(&id.name, span), &self.b)
+  }
+
+  pub(crate) fn binding_ident(&self, id: &ast::Identifier<Loc, Loc>) -> BindingIdentifier<'a> {
+    let span = self.span(&id.loc);
+    BindingIdentifier::new(span, self.ident(&id.name, span), &self.b)
+  }
+
+  pub(crate) fn ident_name(&self, id: &ast::Identifier<Loc, Loc>) -> IdentifierName<'a> {
+    let span = self.span(&id.loc);
+    IdentifierName::new(span, self.ident(&id.name, span), &self.b)
+  }
+
+  pub(crate) fn label(&self, id: &ast::Identifier<Loc, Loc>) -> LabelIdentifier<'a> {
+    let span = self.span(&id.loc);
+    LabelIdentifier::new(span, self.ident(&id.name, span), &self.b)
+  }
+
+  fn program(
+    &self,
+    program: &ast::Program<Loc, Loc>,
+    source_type: oxc_span::SourceType,
+  ) -> R<Program<'a>> {
+    // Comments with an annotation oxc acts on (`@__PURE__`,
+    // `@__NO_SIDE_EFFECTS__`) set node flags by its trivia rules: such
+    // files take the blanking path.
+    for &(start, end) in self.comments.iter() {
+      let text = self.slice(start, end);
+      if text.contains("__PURE__") || text.contains("__NO_SIDE_EFFECTS__") {
+        return unsupported("annotation comments", start);
+      }
+    }
+    let hashbang = match &program.interpreter {
+      Some((loc, value)) => {
+        let start = self.start(loc);
+        let end = self.end(loc);
+        let _ = value;
+        Some(Hashbang::new(Span::new(start, end), oxc_str::Str::from(self.slice((start + 2).min(end), end)), &self.b))
+      },
+      None => None,
+    };
+    let (directives, body) = self.statement_list(&program.statements, true)?;
+    let has_module_syntax = body.iter().any(Statement::is_module_declaration);
+    let source_type = if source_type.is_unambiguous() {
+      if has_module_syntax {
+        source_type.with_module(true)
+      } else {
+        // oxc reads top-level `await` and `import.meta` as module syntax in
+        // unambiguous mode; such files are not converted.
+        if self.text.contains("await") || self.text.contains("import") {
+          return unsupported("unambiguous source type with await or import", 0);
+        }
+        source_type.with_script(true)
+      }
+    } else {
+      source_type
+    };
+    let mut comments = self.vec_with(self.comments.len());
+    for &(start, end) in self.comments.iter() {
+      let text = self.slice(start, end);
+      let kind = if text.starts_with("//") {
+        CommentKind::Line
+      } else if text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        CommentKind::MultiLineBlock
+      } else {
+        CommentKind::SingleLineBlock
+      };
+      comments.push(Comment::new(start, end, kind));
+    }
+    Ok(Program::new(Span::new(0, self.text.len() as u32), source_type, self.text, comments, hashbang, directives, body, &self.b))
+  }
+}
