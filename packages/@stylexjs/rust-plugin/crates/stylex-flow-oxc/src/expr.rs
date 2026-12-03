@@ -723,6 +723,10 @@ impl<'a> Cx<'a, '_> {
       },
       X::TaggedTemplate { loc, inner } => {
         let tag = self.expr(&inner.tag, None)?;
+        // oxc refuses a tagged template in an optional chain (`a?.b<T>``).
+        if matches!(tag, Expression::ChainExpression(_)) {
+          return unsupported("tagged template in an optional chain", tag.span().start);
+        }
         let quasi = self.template_literal(&inner.quasi.0, &inner.quasi.1, true)?;
         let span = self.cover(loc, tag.span(), quasi.span);
         Expression::TaggedTemplateExpression(self.alloc(TaggedTemplateExpression::new(

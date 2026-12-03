@@ -539,6 +539,64 @@ fn review_cases_6() {
   converts("const f = async<T>(x) => x; const g = async <T>(\nx) => x;");
 }
 
+/// Invalid input fails on every read, with the converter on and off, in
+/// every source type.
+#[track_caller]
+fn rejected(source: &str) {
+  let source = source.to_owned();
+  let failures = std::thread::Builder::new()
+    .stack_size(256 << 20)
+    .spawn(move || {
+      let mut failures = Vec::new();
+      for source_type in [
+        SourceType::Module,
+        SourceType::Script,
+        SourceType::Unambiguous,
+      ] {
+        for (on, read) in [(true, 1), (true, 2), (false, 1)] {
+          // `force` also forgets the text read last: a first read. A second
+          // read finds the text and goes through oxc.
+          if read == 1 {
+            flow_converter::force(on);
+          }
+          let ok =
+            parse_program(&Allocator::default(), &source, Dialect::Flow, source_type).is_ok();
+          if ok {
+            failures.push(format!(
+              "{source:?} accepted ({source_type:?}, converter {on}, read {read})"
+            ));
+          }
+        }
+      }
+      flow_converter::force(true);
+      failures
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn review_cases_7() {
+  refused("a?.b<T>``;", "tagged template in an optional chain");
+  converts("(a?.b)<T>``;");
+  refused("<\\u0074his.X/>;", "escaped JSX name");
+  refused("<a\\u002db.X/>;", "escaped JSX name");
+  for source in [
+    "a?.b<T>``;",
+    "<\\u0074his.X/>;",
+    "class C { x: T y }",
+    "new F<T>?.x;",
+    "const x: string = 'a\rb';",
+    "component C(...x,) {}",
+    "class C { @dec static {} }",
+    "const {...{a}}: T = x;",
+  ] {
+    rejected(source);
+  }
+}
+
 /// A file the converter refuses is refused on every read (the second read
 /// of a text goes through oxc).
 #[test]

@@ -24,6 +24,9 @@ impl<'a> Cx<'a, '_> {
 
   fn jsx_reference(&self, id: &jsx::Identifier<Loc, Loc>) -> IdentifierReference<'a> {
     let span = self.span(&id.loc);
+    if self.slice(span.start, span.end).contains('\\') {
+      self.refuse("escaped JSX name", span.start);
+    }
     IdentifierReference::new(span, self.ident(&id.name, span), &self.b)
   }
 
