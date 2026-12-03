@@ -40,7 +40,12 @@ fn normalize(text: &str) -> String {
 }
 
 fn main() {
-  std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap().join().unwrap();
+  std::thread::Builder::new()
+    .stack_size(1 << 30)
+    .spawn(run)
+    .unwrap()
+    .join()
+    .unwrap();
 }
 
 fn run() {
@@ -76,36 +81,36 @@ fn run() {
     }
     let (a, b) = (Allocator::default(), Allocator::default());
     let result = (|| {
-          let Ok((parsed, converted, _flow)) =
-            flow_converter::differential(&a, &b, &source, source_type)
-          else {
-            return None;
-          };
-          let oxc_failed = !parsed.diagnostics.is_empty();
-          let converted = converted.map(|mut program| {
-            let mut parsed_program = parsed.program;
-            let comments = |p: &oxc_ast::ast::Program<'_>| {
-              p.comments
-                .iter()
-                .map(|c| (c.span.start, c.span.end, c.kind as u8))
-                .collect::<Vec<_>>()
-            };
-            let comments_equal = comments(&parsed_program) == comments(&program);
-            parsed_program.comments.clear();
-            program.comments.clear();
-            parsed_program.source_text = "";
-            program.source_text = "";
-            let same = normalize_compact(&format!("{parsed_program:?}"))
-              == normalize_compact(&format!("{program:?}"));
-            if same {
-              (comments_equal, String::new(), String::new())
-            } else {
-              let left = normalize(&format!("{parsed_program:#?}"));
-              let right = normalize(&format!("{program:#?}"));
-              (comments_equal, left, right)
-            }
-          });
-          Some((oxc_failed, converted))
+      let Ok((parsed, converted, _flow)) =
+        flow_converter::differential(&a, &b, &source, source_type)
+      else {
+        return None;
+      };
+      let oxc_failed = !parsed.diagnostics.is_empty();
+      let converted = converted.map(|mut program| {
+        let mut parsed_program = parsed.program;
+        let comments = |p: &oxc_ast::ast::Program<'_>| {
+          p.comments
+            .iter()
+            .map(|c| (c.span.start, c.span.end, c.kind as u8))
+            .collect::<Vec<_>>()
+        };
+        let comments_equal = comments(&parsed_program) == comments(&program);
+        parsed_program.comments.clear();
+        program.comments.clear();
+        parsed_program.source_text = "";
+        program.source_text = "";
+        let same = normalize_compact(&format!("{parsed_program:?}"))
+          == normalize_compact(&format!("{program:?}"));
+        if same {
+          (comments_equal, String::new(), String::new())
+        } else {
+          let left = normalize(&format!("{parsed_program:#?}"));
+          let right = normalize(&format!("{program:#?}"));
+          (comments_equal, left, right)
+        }
+      });
+      Some((oxc_failed, converted))
     })();
     let Some((oxc_failed, converted)) = result else {
       flow_errors += 1;

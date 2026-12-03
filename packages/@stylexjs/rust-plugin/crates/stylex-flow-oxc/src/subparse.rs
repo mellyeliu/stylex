@@ -84,7 +84,10 @@ pub(crate) fn parse<'a>(
     }
   }
   if !ret.diagnostics.is_empty() || ret.program.body.len() != ranges.len() {
-    return unsupported("match out of its context", ranges.first().map_or(0, |r| r.0));
+    return unsupported(
+      "match out of its context",
+      ranges.first().map_or(0, |r| r.0),
+    );
   }
   let mut out = Vec::with_capacity(ranges.len());
   for (statement, &(start, end, is_statement)) in ret.program.body.into_iter().zip(ranges.iter()) {
@@ -139,7 +142,11 @@ pub(crate) fn template_cooked<'a>(
   raw: &str,
   tagged: bool,
 ) -> Option<Option<oxc_str::JSStr<'a>>> {
-  let text: &'a str = allocator.alloc_str(&if tagged { format!("x`{raw}`") } else { format!("`{raw}`") });
+  let text: &'a str = allocator.alloc_str(&if tagged {
+    format!("x`{raw}`")
+  } else {
+    format!("`{raw}`")
+  });
   let ret = oxc_parser::Parser::new(allocator, text, oxc_span::SourceType::mjs()).parse();
   if !ret.diagnostics.is_empty() {
     return None;
@@ -149,7 +156,9 @@ pub(crate) fn template_cooked<'a>(
   };
   let quasi = match expr.unbox().expression {
     Expression::TemplateLiteral(tpl) => tpl.unbox().quasis.into_iter().next()?,
-    Expression::TaggedTemplateExpression(tagged) => tagged.unbox().quasi.quasis.into_iter().next()?,
+    Expression::TaggedTemplateExpression(tagged) => {
+      tagged.unbox().quasi.quasis.into_iter().next()?
+    },
     _ => return None,
   };
   Some(quasi.value.cooked)

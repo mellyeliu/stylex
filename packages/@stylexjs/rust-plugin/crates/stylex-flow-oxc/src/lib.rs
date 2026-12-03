@@ -99,6 +99,8 @@ pub fn convert<'a>(
     matches: std::cell::RefCell::new(Vec::new()),
     fn_depth: Cell::new(0),
     in_async: Cell::new(false),
+    regular_depth: Cell::new(0),
+    module: Cell::new(input.source_type.is_module()),
     refused: Cell::new(None),
   };
   if !cx.shifts.is_empty() {
@@ -169,6 +171,10 @@ pub(crate) struct Cx<'a, 'f> {
   /// innermost is async (for `match`).
   pub(crate) fn_depth: Cell<u32>,
   pub(crate) in_async: Cell<bool>,
+  /// Non-arrow functions open (for `new.target`).
+  pub(crate) regular_depth: Cell<u32>,
+  /// Whether the source type is a module (not a script or unambiguous).
+  pub(crate) module: Cell<bool>,
   /// A reason found on the way not to convert the file.
   refused: Cell<Option<Unsupported>>,
 }
@@ -243,7 +249,8 @@ impl<'a> Cx<'a, '_> {
     if pos.line <= 0 {
       return 0;
     }
-    let original = self.lines.get(pos.line as usize - 1).copied().unwrap_or(0) + pos.column.max(0) as u32;
+    let original =
+      self.lines.get(pos.line as usize - 1).copied().unwrap_or(0) + pos.column.max(0) as u32;
     self.shift(original)
   }
 
@@ -278,10 +285,7 @@ impl<'a> Cx<'a, '_> {
     let (start, end) = (self.start(loc), self.end(loc));
     // Locations start and end at tokens; only blanked syntax at an edge
     // (an annotation, type arguments) leaves a space there to trim.
-    if start < end
-      && !is_space_byte(self.byte(start))
-      && !is_space_byte(self.byte(end - 1))
-    {
+    if start < end && !is_space_byte(self.byte(start)) && !is_space_byte(self.byte(end - 1)) {
       return Span::new(start, end);
     }
     self.trim(start, end)
@@ -374,7 +378,12 @@ impl<'a> Cx<'a, '_> {
           }
           let len = js_space_len(&self.bytes[i as usize..]);
           if len != 0 {
-            if len == 3 && self.bytes[i as usize + 2] >= 0xA8 && self.bytes[i as usize] == 0xE2 && self.bytes[i as usize + 1] == 0x80 && self.bytes[i as usize + 2] <= 0xA9 {
+            if len == 3
+              && self.bytes[i as usize + 2] >= 0xA8
+              && self.bytes[i as usize] == 0xE2
+              && self.bytes[i as usize + 1] == 0x80
+              && self.bytes[i as usize + 2] <= 0xA9
+            {
               crossed_line = true;
             }
             continue;
@@ -407,7 +416,9 @@ impl<'a> Cx<'a, '_> {
         return unsupported("await in a match outside an async function", start);
       }
     }
-    parsed.take().map_or_else(|| unsupported("match", start), Ok)
+    parsed
+      .take()
+      .map_or_else(|| unsupported("match", start), Ok)
   }
 
   #[inline]
@@ -423,6 +434,14 @@ impl<'a> Cx<'a, '_> {
 
   /// An identifier name: borrowed from the text when it is spelled there as
   /// is, else copied (escapes).
+  /// Notes a reason not to convert the file, found where no error can be
+  /// returned.
+  pub(crate) fn refuse(&self, what: &'static str, at: u32) {
+    if self.refused.get().is_none() {
+      self.refused.set(Some(Unsupported { what, at }));
+    }
+  }
+
   /// Notes a name oxc's parser may refuse by context (`await`, reserved in
   /// modules and async functions): the file is not converted.
   #[inline]
@@ -485,7 +504,11 @@ impl<'a> Cx<'a, '_> {
         let start = self.start(loc);
         let end = self.end(loc);
         let _ = value;
-        Some(Hashbang::new(Span::new(start, end), oxc_str::Str::from(self.slice((start + 2).min(end), end)), &self.b))
+        Some(Hashbang::new(
+          Span::new(start, end),
+          oxc_str::Str::from(self.slice((start + 2).min(end), end)),
+          &self.b,
+        ))
       },
       None => None,
     };
@@ -494,6 +517,14 @@ impl<'a> Cx<'a, '_> {
       return Err(refused);
     }
     let has_module_syntax = body.iter().any(Statement::is_module_declaration);
+    // oxc refuses `import` and `export` in a script, and reads HTML-like
+    // comments there.
+    if source_type.is_script() && has_module_syntax {
+      return unsupported("module syntax in a script", 0);
+    }
+    if !self.module.get() && (self.text.contains("<!--") || self.text.contains("-->")) {
+      return unsupported("HTML-like comments in a script", 0);
+    }
     let source_type = if source_type.is_unambiguous() {
       if has_module_syntax {
         source_type.with_module(true)
@@ -520,6 +551,15 @@ impl<'a> Cx<'a, '_> {
       };
       comments.push(Comment::new(start, end, kind));
     }
-    Ok(Program::new(Span::new(0, self.text.len() as u32), source_type, self.text, comments, hashbang, directives, body, &self.b))
+    Ok(Program::new(
+      Span::new(0, self.text.len() as u32),
+      source_type,
+      self.text,
+      comments,
+      hashbang,
+      directives,
+      body,
+      &self.b,
+    ))
   }
 }

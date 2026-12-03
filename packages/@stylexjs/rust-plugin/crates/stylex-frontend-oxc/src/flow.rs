@@ -558,13 +558,20 @@ pub(crate) fn cached(source: &str) -> Option<FlowSource> {
   })
 }
 
+/// Forgets the remembered rewrite on this thread.
+pub(crate) fn forget() {
+  LAST.with(|last| *last.borrow_mut() = None);
+}
+
 pub(crate) fn remember(source: &str, flow: &FlowSource) {
   LAST.with(|last| *last.borrow_mut() = Some((source.into(), flow.clone())));
 }
 
 /// Rewrites Flow `source` as JavaScript for oxc (see the module docs).
 pub fn to_javascript(source: &str) -> Result<FlowSource, FlowError> {
-  guarded(source, || rewrite_and(source, |_| ()).map(|(flow, ())| flow))
+  guarded(source, || {
+    rewrite_and(source, |_| ()).map(|(flow, ())| flow)
+  })
 }
 
 /// What [`rewrite_and`] hands its callback while Flow's AST is alive.

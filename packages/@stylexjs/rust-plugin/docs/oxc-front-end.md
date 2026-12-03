@@ -150,7 +150,8 @@ inputs are accepted and refused:
   text character of the same width and restored from the source.
 - oxc reports any error in a file whose first comment says `@flow` as "Flow
   is not supported". The file is parsed again with the pragma spelled
-  otherwise, for the real error (and the raw characters above).
+  otherwise, for the real error (and the raw characters above). A file that
+  starts with such a comment is parsed that way at once.
 - Flow (`.js` files): oxc first reads the file as it is. Two guards send
   it to Flow's parser instead: call or constructor type arguments (`f<T>(x)`,
   `new C<T>`, which JavaScript reads as comparisons) and `component` or
@@ -188,6 +189,15 @@ inputs are accepted and refused:
     reads Flow input through the front end too
     (`stylex_utils::front_end::parse_flow`), with original offsets.
   - Flow output is checked by reading it the same way.
+  - The rewritten text is not parsed again in the common case:
+    `crates/stylex-flow-oxc` builds the same oxc program from the AST Flow's
+    parser already made (`flow_converter`). Its contract is equality with
+    oxc's parse of the rewritten text, node for node and span for span, so
+    nothing after the parse changes. `match` is parsed by oxc on its own
+    (its rewritten text, in a blank copy of the file). What oxc's parser
+    would refuse by context (`await` as a name, an object rest pattern) and
+    a second read of the same text go through oxc as before.
+    `STYLEX_FLOW_CONVERTER=0` turns the converter off.
 
 ## Binder
 

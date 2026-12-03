@@ -316,13 +316,28 @@ fn leading_flow_pragma(source: &str, source_type: oxc_span::SourceType) -> Optio
     rest = &rest[rest.find(['\n', '\r', '\u{2028}', '\u{2029}'])?..];
   }
   let rest = rest.trim_start_matches(|c: char| {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{A0}' | '\u{FEFF}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
+    matches!(
+      c,
+      ' '
+        | '\t'
+        | '\n'
+        | '\r'
+        | '\u{0B}'
+        | '\u{0C}'
+        | '\u{A0}'
+        | '\u{FEFF}'
+        | '\u{1680}'
+        | '\u{2000}'
+        ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+    )
   });
   let start = source.len() - rest.len();
   let len = if let Some(body) = rest.strip_prefix("/*") {
     body.find("*/")? + 4
   } else if rest.starts_with("//") {
-    rest.find(['\n', '\r', '\u{2028}', '\u{2029}']).unwrap_or(rest.len())
+    rest
+      .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+      .unwrap_or(rest.len())
   } else {
     return None;
   };
@@ -551,7 +566,15 @@ fn parse_checked<'a>(
   if let Some(error) = ret.diagnostics.iter().find(|error| !tolerated(error)) {
     return Err(parse_error(error, source.len()));
   }
-  finish_checked(source, dialect, ret.program, ret.tokens, past_bounds, guarded, flow)
+  finish_checked(
+    source,
+    dialect,
+    ret.program,
+    ret.tokens,
+    past_bounds,
+    guarded,
+    flow,
+  )
 }
 
 /// A program the converter built from Flow's AST (the one oxc parses from
@@ -573,7 +596,15 @@ fn finish_converted<'a>(
     },
   };
   let tokens = oxc_allocator::Vec::new_in(&oxc_ast::builder::AstBuilder::new(allocator));
-  finish_checked(source, dialect, program, tokens, past_bounds, false, Some(flow))
+  finish_checked(
+    source,
+    dialect,
+    program,
+    tokens,
+    past_bounds,
+    false,
+    Some(flow),
+  )
 }
 
 fn finish_checked<'a>(

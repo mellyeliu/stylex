@@ -1,6 +1,5 @@
 //! Statements.
 
-
 use flow_parser::ast;
 use flow_parser::ast::statement::StatementInner as S;
 use flow_parser::loc::Loc;
@@ -50,11 +49,18 @@ fn is_type_declaration(stmt: &FStmt) -> bool {
 impl<'a> Cx<'a, '_> {
   /// The `;`s the rewrite left in a blanked range, as the empty statements
   /// oxc reads.
-  pub(crate) fn blanked_semicolons(&self, start: u32, end: u32, out: &mut ArenaVec<'a, Statement<'a>>) {
+  pub(crate) fn blanked_semicolons(
+    &self,
+    start: u32,
+    end: u32,
+    out: &mut ArenaVec<'a, Statement<'a>>,
+  ) {
     let mut i = start;
     while let Some(at) = self.next_sig(i, end) {
       if self.byte(at) == b';' {
-        out.push(Statement::EmptyStatement(self.alloc(EmptyStatement::new(Span::new(at, at + 1), &self.b))));
+        out.push(Statement::EmptyStatement(
+          self.alloc(EmptyStatement::new(Span::new(at, at + 1), &self.b)),
+        ));
       }
       i = at + 1;
     }
@@ -65,7 +71,10 @@ impl<'a> Cx<'a, '_> {
   /// only trivia before `at`.
   pub(crate) fn absorb_semicolon(&self, stmt: &mut Statement<'a>, at: u32) -> bool {
     fn take<'a>(cx: &Cx<'a, '_>, span: &mut Span, at: u32) -> bool {
-      if span.end > at || cx.byte(span.end.saturating_sub(1)) == b';' || cx.next_sig(span.end, at + 1) != Some(at) {
+      if span.end > at
+        || cx.byte(span.end.saturating_sub(1)) == b';'
+        || cx.next_sig(span.end, at + 1) != Some(at)
+      {
         return false;
       }
       span.end = at + 1;
@@ -87,7 +96,8 @@ impl<'a> Cx<'a, '_> {
       Statement::ExportDefaultDeclaration(s) => {
         !matches!(
           s.declaration,
-          ExportDefaultDeclarationKind::FunctionDeclaration(_) | ExportDefaultDeclarationKind::ClassDeclaration(_)
+          ExportDefaultDeclarationKind::FunctionDeclaration(_)
+            | ExportDefaultDeclarationKind::ClassDeclaration(_)
         ) && take(self, &mut s.span, at)
       },
       Statement::ExportDeclaration(s) => {
@@ -104,12 +114,42 @@ impl<'a> Cx<'a, '_> {
           true
         }
       },
-      Statement::WhileStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
-      Statement::WithStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
-      Statement::ForStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
-      Statement::ForInStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
-      Statement::ForOfStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
-      Statement::LabeledStatement(s) => self.absorb_semicolon(&mut s.body, at) && { s.span.end = at + 1; true },
+      Statement::WhileStatement(s) => {
+        self.absorb_semicolon(&mut s.body, at) && {
+          s.span.end = at + 1;
+          true
+        }
+      },
+      Statement::WithStatement(s) => {
+        self.absorb_semicolon(&mut s.body, at) && {
+          s.span.end = at + 1;
+          true
+        }
+      },
+      Statement::ForStatement(s) => {
+        self.absorb_semicolon(&mut s.body, at) && {
+          s.span.end = at + 1;
+          true
+        }
+      },
+      Statement::ForInStatement(s) => {
+        self.absorb_semicolon(&mut s.body, at) && {
+          s.span.end = at + 1;
+          true
+        }
+      },
+      Statement::ForOfStatement(s) => {
+        self.absorb_semicolon(&mut s.body, at) && {
+          s.span.end = at + 1;
+          true
+        }
+      },
+      Statement::LabeledStatement(s) => {
+        self.absorb_semicolon(&mut s.body, at) && {
+          s.span.end = at + 1;
+          true
+        }
+      },
       _ => false,
     }
   }
@@ -129,7 +169,9 @@ impl<'a> Cx<'a, '_> {
         // A `;` the rewrite left ends the statement before, when that one
         // has none of its own (oxc reads it as that statement's).
         let mut from = start;
-        if let Some(at) = self.next_sig(start, end).filter(|&at| self.byte(at) == b';')
+        if let Some(at) = self
+          .next_sig(start, end)
+          .filter(|&at| self.byte(at) == b';')
           && let Some(last) = body.last_mut()
           && self.absorb_semicolon(last, at)
         {
@@ -147,7 +189,10 @@ impl<'a> Cx<'a, '_> {
         match stmt {
           Statement::ExpressionStatement(expr)
             if matches!(&expr.expression, Expression::StringLiteral(string)
-              if expr.span.start == string.span.start) => taken += 1,
+              if expr.span.start == string.span.start) =>
+          {
+            taken += 1
+          },
           _ => break,
         }
       }
@@ -161,13 +206,20 @@ impl<'a> Cx<'a, '_> {
           let Statement::ExpressionStatement(expr) = stmt else {
             unreachable!()
           };
-          let ExpressionStatement { span, expression, .. } = expr.unbox();
+          let ExpressionStatement {
+            span, expression, ..
+          } = expr.unbox();
           let Expression::StringLiteral(string) = expression else {
             unreachable!()
           };
           let string = string.unbox();
           let raw = self.slice(string.span.start + 1, string.span.end - 1);
-          list.push(Directive::new(span, string, oxc_str::Str::from(raw), &self.b));
+          list.push(Directive::new(
+            span,
+            string,
+            oxc_str::Str::from(raw),
+            &self.b,
+          ));
         }
         return Ok((list, rest));
       }
@@ -175,7 +227,11 @@ impl<'a> Cx<'a, '_> {
     Ok((list, body))
   }
 
-  fn block_body(&self, loc: &Loc, block: &ast::statement::Block<Loc, Loc>) -> R<BlockStatement<'a>> {
+  fn block_body(
+    &self,
+    loc: &Loc,
+    block: &ast::statement::Block<Loc, Loc>,
+  ) -> R<BlockStatement<'a>> {
     let (_, body) = self.statement_list(&block.body, false)?;
     Ok(BlockStatement::new(self.span(loc), body, &self.b))
   }
@@ -201,10 +257,24 @@ impl<'a> Cx<'a, '_> {
         let block = self.block_body(loc, inner)?;
         Statement::BlockStatement(self.alloc(block))
       },
-      S::Break { loc, inner } => Statement::BreakStatement(self.alloc(BreakStatement::new(self.span(loc), inner.label.as_ref().map(|l| self.label(l)), &self.b))),
-      S::Continue { loc, inner } => Statement::ContinueStatement(self.alloc(ContinueStatement::new(self.span(loc), inner.label.as_ref().map(|l| self.label(l)), &self.b))),
-      S::Debugger { loc, .. } => Statement::DebuggerStatement(self.alloc(DebuggerStatement::new(self.span(loc), &self.b))),
-      S::Empty { loc, .. } => Statement::EmptyStatement(self.alloc(EmptyStatement::new(self.span(loc), &self.b))),
+      S::Break { loc, inner } => Statement::BreakStatement(self.alloc(BreakStatement::new(
+        self.span(loc),
+        inner.label.as_ref().map(|l| self.label(l)),
+        &self.b,
+      ))),
+      S::Continue { loc, inner } => {
+        Statement::ContinueStatement(self.alloc(ContinueStatement::new(
+          self.span(loc),
+          inner.label.as_ref().map(|l| self.label(l)),
+          &self.b,
+        )))
+      },
+      S::Debugger { loc, .. } => {
+        Statement::DebuggerStatement(self.alloc(DebuggerStatement::new(self.span(loc), &self.b)))
+      },
+      S::Empty { loc, .. } => {
+        Statement::EmptyStatement(self.alloc(EmptyStatement::new(self.span(loc), &self.b)))
+      },
       S::ClassDeclaration { loc, inner } => {
         let class = self.class(loc, inner, ClassType::ClassDeclaration)?;
         Statement::ClassDeclaration(self.alloc(class))
@@ -219,7 +289,11 @@ impl<'a> Cx<'a, '_> {
       },
       S::Expression { loc, inner } => {
         let expression = self.expr(&inner.expression, None)?;
-        Statement::ExpressionStatement(self.alloc(ExpressionStatement::new(self.span(loc), expression, &self.b)))
+        Statement::ExpressionStatement(self.alloc(ExpressionStatement::new(
+          self.span(loc),
+          expression,
+          &self.b,
+        )))
       },
       S::If { loc, inner } => {
         let start = self.start(loc);
@@ -230,13 +304,24 @@ impl<'a> Cx<'a, '_> {
           Some(alternate) => Some(self.statement(&alternate.body)?),
           None => None,
         };
-        Statement::IfStatement(self.alloc(IfStatement::new(self.span(loc), test, consequent, alternate, &self.b)))
+        Statement::IfStatement(self.alloc(IfStatement::new(
+          self.span(loc),
+          test,
+          consequent,
+          alternate,
+          &self.b,
+        )))
       },
       S::While { loc, inner } => {
         let open = self.open_after(self.start(loc), 5);
         let test = self.expr(&inner.test, open)?;
         let body = self.statement(&inner.body)?;
-        Statement::WhileStatement(self.alloc(WhileStatement::new(self.span(loc), test, body, &self.b)))
+        Statement::WhileStatement(self.alloc(WhileStatement::new(
+          self.span(loc),
+          test,
+          body,
+          &self.b,
+        )))
       },
       S::DoWhile { loc, inner } => {
         let body = self.statement(&inner.body)?;
@@ -246,29 +331,52 @@ impl<'a> Cx<'a, '_> {
           .next_sig(body.span().end, len)
           .and_then(|w| self.open_after(w, 5));
         let test = self.expr(&inner.test, open)?;
-        Statement::DoWhileStatement(self.alloc(DoWhileStatement::new(self.span(loc), body, test, &self.b)))
+        Statement::DoWhileStatement(self.alloc(DoWhileStatement::new(
+          self.span(loc),
+          body,
+          test,
+          &self.b,
+        )))
       },
       S::With { loc, inner } => {
         let open = self.open_after(self.start(loc), 4);
         let object = self.expr(&inner.object, open)?;
         let body = self.statement(&inner.body)?;
-        Statement::WithStatement(self.alloc(WithStatement::new(self.span(loc), object, body, &self.b)))
+        Statement::WithStatement(self.alloc(WithStatement::new(
+          self.span(loc),
+          object,
+          body,
+          &self.b,
+        )))
       },
       S::Labeled { loc, inner } => {
         let label = self.label(&inner.label);
         let body = self.statement(&inner.body)?;
-        Statement::LabeledStatement(self.alloc(LabeledStatement::new(self.span(loc), label, body, &self.b)))
+        Statement::LabeledStatement(self.alloc(LabeledStatement::new(
+          self.span(loc),
+          label,
+          body,
+          &self.b,
+        )))
       },
       S::Return { loc, inner } => {
         let argument = match &inner.argument {
           Some(arg) => Some(self.expr(arg, None)?),
           None => None,
         };
-        Statement::ReturnStatement(self.alloc(ReturnStatement::new(self.span(loc), argument, &self.b)))
+        Statement::ReturnStatement(self.alloc(ReturnStatement::new(
+          self.span(loc),
+          argument,
+          &self.b,
+        )))
       },
       S::Throw { loc, inner } => {
         let argument = self.expr(&inner.argument, None)?;
-        Statement::ThrowStatement(self.alloc(ThrowStatement::new(self.span(loc), argument, &self.b)))
+        Statement::ThrowStatement(self.alloc(ThrowStatement::new(
+          self.span(loc),
+          argument,
+          &self.b,
+        )))
       },
       S::Switch { loc, inner } => {
         let open = self.open_after(self.start(loc), 6);
@@ -280,9 +388,19 @@ impl<'a> Cx<'a, '_> {
             None => None,
           };
           let (_, consequent) = self.statement_list(&case.consequent, false)?;
-          cases.push(SwitchCase::new(self.span(&case.loc), test, consequent, &self.b));
+          cases.push(SwitchCase::new(
+            self.span(&case.loc),
+            test,
+            consequent,
+            &self.b,
+          ));
         }
-        Statement::SwitchStatement(self.alloc(SwitchStatement::new(self.span(loc), discriminant, cases, &self.b)))
+        Statement::SwitchStatement(self.alloc(SwitchStatement::new(
+          self.span(loc),
+          discriminant,
+          cases,
+          &self.b,
+        )))
       },
       S::Try { loc, inner } => {
         let block = self.block(&inner.block)?;
@@ -296,7 +414,12 @@ impl<'a> Cx<'a, '_> {
               None => None,
             };
             let body = self.block(&handler.body)?;
-            Some(self.alloc(CatchClause::new(self.span(&handler.loc), param, body, &self.b)))
+            Some(self.alloc(CatchClause::new(
+              self.span(&handler.loc),
+              param,
+              body,
+              &self.b,
+            )))
           },
           None => None,
         };
@@ -304,7 +427,13 @@ impl<'a> Cx<'a, '_> {
           Some(block) => Some(self.block(block)?),
           None => None,
         };
-        Statement::TryStatement(self.alloc(TryStatement::new(self.span(loc), block, handler, finalizer, &self.b)))
+        Statement::TryStatement(self.alloc(TryStatement::new(
+          self.span(loc),
+          block,
+          handler,
+          finalizer,
+          &self.b,
+        )))
       },
       S::For { loc, inner } => {
         let init = match &inner.init {
@@ -326,7 +455,14 @@ impl<'a> Cx<'a, '_> {
           None => None,
         };
         let body = self.statement(&inner.body)?;
-        Statement::ForStatement(self.alloc(ForStatement::new(self.span(loc), init, test, update, body, &self.b)))
+        Statement::ForStatement(self.alloc(ForStatement::new(
+          self.span(loc),
+          init,
+          test,
+          update,
+          body,
+          &self.b,
+        )))
       },
       S::ForIn { loc, inner } => {
         let left = match &inner.left {
@@ -340,7 +476,13 @@ impl<'a> Cx<'a, '_> {
         };
         let right = self.expr(&inner.right, None)?;
         let body = self.statement(&inner.body)?;
-        Statement::ForInStatement(self.alloc(ForInStatement::new(self.span(loc), left, right, body, &self.b)))
+        Statement::ForInStatement(self.alloc(ForInStatement::new(
+          self.span(loc),
+          left,
+          right,
+          body,
+          &self.b,
+        )))
       },
       S::ForOf { loc, inner } => {
         let left = match &inner.left {
@@ -354,7 +496,14 @@ impl<'a> Cx<'a, '_> {
         };
         let right = self.expr(&inner.right, None)?;
         let body = self.statement(&inner.body)?;
-        Statement::ForOfStatement(self.alloc(ForOfStatement::new(self.span(loc), inner.await_, left, right, body, &self.b)))
+        Statement::ForOfStatement(self.alloc(ForOfStatement::new(
+          self.span(loc),
+          inner.await_,
+          left,
+          right,
+          body,
+          &self.b,
+        )))
       },
       S::ImportDeclaration { loc, inner } => self.import_declaration(loc, inner)?,
       S::ExportNamedDeclaration { loc, inner } => self.export_named(loc, inner)?,
@@ -399,7 +548,10 @@ impl<'a> Cx<'a, '_> {
       return unsupported("enum in this form", start);
     }
     let id = self.binding_ident(&decl.id);
-    let Some(eq) = self.next_sig(id.span.end, end).filter(|&at| self.byte(at) == b'=') else {
+    let Some(eq) = self
+      .next_sig(id.span.end, end)
+      .filter(|&at| self.byte(at) == b'=')
+    else {
       return unsupported("enum in this form", start);
     };
     let Some(open) = self.next_sig(eq + 1, end) else {
@@ -424,9 +576,15 @@ impl<'a> Cx<'a, '_> {
               m.init.1.value,
               &self.b,
             ))),
-            M::NumberMember(m) => Expression::NumericLiteral(self.alloc(self.number_literal(&m.init.0, &m.init.1)?)),
-            M::StringMember(m) => Expression::StringLiteral(self.alloc(self.string_literal(&m.init.0, &m.init.1)?)),
-            M::BigIntMember(m) => Expression::BigIntLiteral(self.alloc(self.bigint_literal(&m.init.0)?)),
+            M::NumberMember(m) => {
+              Expression::NumericLiteral(self.alloc(self.number_literal(&m.init.0, &m.init.1)?))
+            },
+            M::StringMember(m) => {
+              Expression::StringLiteral(self.alloc(self.string_literal(&m.init.0, &m.init.1)?))
+            },
+            M::BigIntMember(m) => {
+              Expression::BigIntLiteral(self.alloc(self.bigint_literal(&m.init.0)?))
+            },
             M::DefaultedMember(_) => continue,
           };
           inits.push(init);
@@ -441,7 +599,9 @@ impl<'a> Cx<'a, '_> {
           match self.byte(at) {
             b']' => break at,
             b',' => {
-              elements.push(ArrayExpressionElement::Elision(self.alloc(Elision::new(Span::new(at, at + 1), &self.b))));
+              elements.push(ArrayExpressionElement::Elision(
+                self.alloc(Elision::new(Span::new(at, at + 1), &self.b)),
+              ));
               cursor = at + 1;
             },
             _ => {
@@ -463,7 +623,11 @@ impl<'a> Cx<'a, '_> {
         if inits.next().is_some() {
           return unsupported("enum in this form", start);
         }
-        Expression::ArrayExpression(self.alloc(ArrayExpression::new(Span::new(open, close + 1), elements, &self.b)))
+        Expression::ArrayExpression(self.alloc(ArrayExpression::new(
+          Span::new(open, close + 1),
+          elements,
+          &self.b,
+        )))
       },
       _ => return unsupported("enum in this form", start),
     };
@@ -510,8 +674,21 @@ impl<'a> Cx<'a, '_> {
         Some(init) => Some(self.expr(init, None)?),
         None => None,
       };
-      declarations.push(VariableDeclarator::new(self.span(&d.loc), id, None, init, false, &self.b));
+      declarations.push(VariableDeclarator::new(
+        self.span(&d.loc),
+        id,
+        None,
+        init,
+        false,
+        &self.b,
+      ));
     }
-    Ok(VariableDeclaration::new(self.span(loc), kind, declarations, false, &self.b))
+    Ok(VariableDeclaration::new(
+      self.span(loc),
+      kind,
+      declarations,
+      false,
+      &self.b,
+    ))
   }
 }

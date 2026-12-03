@@ -10,10 +10,16 @@ use crate::{Cx, R, unsupported};
 
 impl<'a> Cx<'a, '_> {
   /// A module export name: an identifier, or a string (`"a-b" as c`).
-  fn export_name(&self, id: &ast::Identifier<Loc, Loc>, reference: bool) -> R<ModuleExportName<'a>> {
+  fn export_name(
+    &self,
+    id: &ast::Identifier<Loc, Loc>,
+    reference: bool,
+  ) -> R<ModuleExportName<'a>> {
     let span = self.span(&id.loc);
     if matches!(self.byte(span.start), b'"' | b'\'') {
-      return Ok(ModuleExportName::StringLiteral(self.string_at(span, &id.name)?));
+      return Ok(ModuleExportName::StringLiteral(
+        self.string_at(span, &id.name)?,
+      ));
     }
     Ok(if reference {
       ModuleExportName::IdentifierReference(self.ident_ref(id))
@@ -22,14 +28,25 @@ impl<'a> Cx<'a, '_> {
     })
   }
 
-  fn with_clause(&self, attributes: &Option<(Loc, Vec<ast::statement::import_declaration::ImportAttribute<Loc, Loc>>)>, at: u32) -> R<()> {
+  fn with_clause(
+    &self,
+    attributes: &Option<(
+      Loc,
+      Vec<ast::statement::import_declaration::ImportAttribute<Loc, Loc>>,
+    )>,
+    at: u32,
+  ) -> R<()> {
     if attributes.is_some() {
       return unsupported("import attributes", at);
     }
     Ok(())
   }
 
-  pub(crate) fn import_declaration(&self, loc: &Loc, decl: &ast::statement::ImportDeclaration<Loc, Loc>) -> R<Statement<'a>> {
+  pub(crate) fn import_declaration(
+    &self,
+    loc: &Loc,
+    decl: &ast::statement::ImportDeclaration<Loc, Loc>,
+  ) -> R<Statement<'a>> {
     use ast::statement::import_declaration::Specifier;
     let span = self.span(loc);
     self.with_clause(&decl.attributes, span.start)?;
@@ -38,13 +55,21 @@ impl<'a> Cx<'a, '_> {
       let mut list = self.vec();
       if let Some(default) = &decl.default {
         let local = self.binding_ident(&default.identifier);
-        list.push(ImportDeclarationSpecifier::ImportDefaultSpecifier(self.alloc(ImportDefaultSpecifier::new(local.span, local, &self.b))));
+        list.push(ImportDeclarationSpecifier::ImportDefaultSpecifier(
+          self.alloc(ImportDefaultSpecifier::new(local.span, local, &self.b)),
+        ));
       }
       match &decl.specifiers {
         Some(Specifier::ImportNamespaceSpecifier((nloc, id))) => {
           let local = self.binding_ident(id);
           let own = self.span(nloc);
-          list.push(ImportDeclarationSpecifier::ImportNamespaceSpecifier(self.alloc(ImportNamespaceSpecifier::new(Span::new(own.start, local.span.end), local, &self.b))));
+          list.push(ImportDeclarationSpecifier::ImportNamespaceSpecifier(
+            self.alloc(ImportNamespaceSpecifier::new(
+              Span::new(own.start, local.span.end),
+              local,
+              &self.b,
+            )),
+          ));
         },
         Some(Specifier::ImportNamedSpecifiers(named)) => {
           for specifier in named {
@@ -58,7 +83,15 @@ impl<'a> Cx<'a, '_> {
               ModuleExportName::IdentifierReference(id) => id.span.start,
               ModuleExportName::StringLiteral(s) => s.span.start,
             };
-            list.push(ImportDeclarationSpecifier::ImportSpecifier(self.alloc(ImportSpecifier::new(Span::new(start, local.span.end), imported, local, ImportOrExportKind::Value, &self.b))));
+            list.push(ImportDeclarationSpecifier::ImportSpecifier(self.alloc(
+              ImportSpecifier::new(
+                Span::new(start, local.span.end),
+                imported,
+                local,
+                ImportOrExportKind::Value,
+                &self.b,
+              ),
+            )));
           }
         },
         None => {},
@@ -70,25 +103,35 @@ impl<'a> Cx<'a, '_> {
       Some(ast::statement::ImportPhase::Defer) => Some(ImportPhase::Defer),
       None => None,
     };
-    Ok(Statement::ImportDeclaration(self.alloc(ImportDeclaration::new(span, specifiers, source, phase, None, ImportOrExportKind::Value, &self.b))))
+    Ok(Statement::ImportDeclaration(self.alloc(
+      ImportDeclaration::new(
+        span,
+        specifiers,
+        source,
+        phase,
+        None,
+        ImportOrExportKind::Value,
+        &self.b,
+      ),
+    )))
   }
 
   fn declaration(&self, stmt: &ast::statement::Statement<Loc, Loc>) -> R<Declaration<'a>> {
     match &**stmt {
-      S::FunctionDeclaration { .. } | S::ClassDeclaration { .. } | S::VariableDeclaration { .. } => {
-        match self.statement(stmt)? {
-          Statement::FunctionDeclaration(f) => Ok(Declaration::FunctionDeclaration(f)),
-          Statement::ClassDeclaration(c) => Ok(Declaration::ClassDeclaration(c)),
-          Statement::VariableDeclaration(v) => Ok(Declaration::VariableDeclaration(v)),
-          _ => unsupported("exported declaration", self.start(stmt.loc())),
-        }
+      S::FunctionDeclaration { .. }
+      | S::ClassDeclaration { .. }
+      | S::VariableDeclaration { .. } => match self.statement(stmt)? {
+        Statement::FunctionDeclaration(f) => Ok(Declaration::FunctionDeclaration(f)),
+        Statement::ClassDeclaration(c) => Ok(Declaration::ClassDeclaration(c)),
+        Statement::VariableDeclaration(v) => Ok(Declaration::VariableDeclaration(v)),
+        _ => unsupported("exported declaration", self.start(stmt.loc())),
       },
-      S::ComponentDeclaration { loc, inner } => {
-        Ok(Declaration::FunctionDeclaration(self.alloc(self.component(loc, inner)?)))
-      },
-      S::EnumDeclaration { loc, inner } => {
-        Ok(Declaration::VariableDeclaration(self.alloc(self.enum_declaration(loc, inner)?)))
-      },
+      S::ComponentDeclaration { loc, inner } => Ok(Declaration::FunctionDeclaration(
+        self.alloc(self.component(loc, inner)?),
+      )),
+      S::EnumDeclaration { loc, inner } => Ok(Declaration::VariableDeclaration(
+        self.alloc(self.enum_declaration(loc, inner)?),
+      )),
       _ => unsupported("exported declaration kind", self.start(stmt.loc())),
     }
   }
@@ -103,7 +146,9 @@ impl<'a> Cx<'a, '_> {
     self.with_clause(&decl.attributes, span.start)?;
     if let Some(declaration) = &decl.declaration {
       let declaration = self.declaration(declaration)?;
-      return Ok(Statement::ExportDeclaration(self.alloc(ExportDeclaration::new(span, declaration, &self.b))));
+      return Ok(Statement::ExportDeclaration(
+        self.alloc(ExportDeclaration::new(span, declaration, &self.b)),
+      ));
     }
     let source = match &decl.source {
       Some((sloc, lit)) => Some(self.string_literal(sloc, lit)?),
@@ -118,7 +163,16 @@ impl<'a> Cx<'a, '_> {
           Some(id) => Some(self.export_name(id, false)?),
           None => None,
         };
-        Ok(Statement::ExportAllDeclaration(self.alloc(ExportAllDeclaration::new(span, exported, source, None, ImportOrExportKind::Value, &self.b))))
+        Ok(Statement::ExportAllDeclaration(self.alloc(
+          ExportAllDeclaration::new(
+            span,
+            exported,
+            source,
+            None,
+            ImportOrExportKind::Value,
+            &self.b,
+          ),
+        )))
       },
       Some(Specifier::ExportSpecifiers(list)) => {
         let mut specifiers = self.vec_with(list.len());
@@ -141,11 +195,29 @@ impl<'a> Cx<'a, '_> {
             ModuleExportName::IdentifierReference(id) => id.span.end,
             ModuleExportName::StringLiteral(s) => s.span.end,
           };
-          specifiers.push(ExportSpecifier::new(Span::new(start, end), local, exported, ImportOrExportKind::Value, &self.b));
+          specifiers.push(ExportSpecifier::new(
+            Span::new(start, end),
+            local,
+            exported,
+            ImportOrExportKind::Value,
+            &self.b,
+          ));
         }
         Ok(match source {
-          Some(source) => Statement::ExportFromDeclaration(self.alloc(ExportFromDeclaration::new(span, specifiers, source, ImportOrExportKind::Value, None, &self.b))),
-          None => Statement::ExportNamedDeclaration(self.alloc(ExportNamedDeclaration::new(span, specifiers, ImportOrExportKind::Value, &self.b))),
+          Some(source) => Statement::ExportFromDeclaration(self.alloc(ExportFromDeclaration::new(
+            span,
+            specifiers,
+            source,
+            ImportOrExportKind::Value,
+            None,
+            &self.b,
+          ))),
+          None => Statement::ExportNamedDeclaration(self.alloc(ExportNamedDeclaration::new(
+            span,
+            specifiers,
+            ImportOrExportKind::Value,
+            &self.b,
+          ))),
         })
       },
       None => unsupported("export without specifiers", span.start),
@@ -177,6 +249,8 @@ impl<'a> Cx<'a, '_> {
         _ => return unsupported("default-exported declaration kind", span.start),
       },
     };
-    Ok(Statement::ExportDefaultDeclaration(self.alloc(ExportDefaultDeclaration::new(span, declaration, &self.b))))
+    Ok(Statement::ExportDefaultDeclaration(self.alloc(
+      ExportDefaultDeclaration::new(span, declaration, &self.b),
+    )))
   }
 }

@@ -17,10 +17,28 @@ use crate::{Dialect, SourceType};
 static CONVERTED: AtomicU64 = AtomicU64::new(0);
 static FALLBACKS: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
 
+/// 0: not read yet; 1: on; 2: off.
+static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// Whether the converter runs (`STYLEX_FLOW_CONVERTER`, on unless `0`).
 pub fn enabled() -> bool {
-  static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-  *ON.get_or_init(|| std::env::var("STYLEX_FLOW_CONVERTER").map_or(true, |v| v != "0"))
+  match STATE.load(Ordering::Relaxed) {
+    1 => true,
+    2 => false,
+    _ => {
+      let on = std::env::var("STYLEX_FLOW_CONVERTER").map_or(true, |v| v != "0");
+      STATE.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+      on
+    },
+  }
+}
+
+/// Turns the converter on or off for this process, and forgets the last
+/// Flow text read on this thread, for A/B tests and benchmarks.
+#[doc(hidden)]
+pub fn force(on: bool) {
+  STATE.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+  flow::forget();
 }
 
 fn fallback(why: &'static str) {
@@ -55,7 +73,12 @@ pub(crate) fn convert<'a>(
     .match_expressions
     .iter()
     .map(|&(start, end)| (start, end, false))
-    .chain(facts.match_statements.iter().map(|&(start, end)| (start, end, true)))
+    .chain(
+      facts
+        .match_statements
+        .iter()
+        .map(|&(start, end)| (start, end, true)),
+    )
     .collect();
   let input = stylex_flow_oxc::Input {
     text,
@@ -92,7 +115,9 @@ pub(crate) fn read<'a>(
     return Ok((flow, None));
   }
   let (flow, converted) = flow::guarded(source, || {
-    flow::rewrite_and(source, |rewritten| convert(allocator, rewritten, source_type))
+    flow::rewrite_and(source, |rewritten| {
+      convert(allocator, rewritten, source_type)
+    })
   })?;
   flow::remember(source, &flow);
   match converted {
@@ -124,7 +149,9 @@ pub fn differential<'a, 'b>(
   FlowError,
 > {
   let (flow, converted) = flow::guarded(source, || {
-    flow::rewrite_and(source, |rewritten| convert(converted_in, rewritten, source_type))
+    flow::rewrite_and(source, |rewritten| {
+      convert(converted_in, rewritten, source_type)
+    })
   })?;
   let source_type = match source_type {
     SourceType::Unambiguous if flow.facts.type_only_module_syntax => SourceType::Module,
@@ -158,16 +185,16 @@ pub fn bench(source: &str, rounds: usize) -> Option<(f64, f64)> {
         if convert_only {
           parse = 0.0;
         } else {
-        let t = std::time::Instant::now();
-        let ret = crate::parse_source(
-          &allocator,
-          text,
-          crate::oxc_source_type(Dialect::Flow, SourceType::Module),
-          crate::parse_options(true),
-          false,
-        );
-        parse = parse.min(t.elapsed().as_secs_f64());
-        drop(ret);
+          let t = std::time::Instant::now();
+          let ret = crate::parse_source(
+            &allocator,
+            text,
+            crate::oxc_source_type(Dialect::Flow, SourceType::Module),
+            crate::parse_options(true),
+            false,
+          );
+          parse = parse.min(t.elapsed().as_secs_f64());
+          drop(ret);
         }
         let allocator = Allocator::default();
         let t = std::time::Instant::now();

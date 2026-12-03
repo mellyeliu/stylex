@@ -16,7 +16,12 @@ fn median(mut v: Vec<f64>) -> f64 {
 
 fn main() {
   // The compiler parses on a 256 MiB stack (as `with_large_stack` gives it).
-  std::thread::Builder::new().stack_size(512 << 20).spawn(run).unwrap().join().unwrap();
+  std::thread::Builder::new()
+    .stack_size(512 << 20)
+    .spawn(run)
+    .unwrap()
+    .join()
+    .unwrap();
 }
 
 fn run() {
@@ -27,10 +32,12 @@ fn run() {
     .filter_map(|p| std::fs::read_to_string(p).ok())
     .collect();
   let rounds = 7;
-  let (mut whole, mut js, mut blank, mut oxc_only, mut fp, mut scan) = (vec![], vec![], vec![], vec![], vec![], vec![]);
+  let (mut whole, mut js, mut blank, mut oxc_only, mut fp, mut scan) =
+    (vec![], vec![], vec![], vec![], vec![], vec![]);
   let (mut fast, mut flowed, mut failed) = (0, 0, 0);
   for (i, src) in files.iter().enumerate() {
-    let (mut a, mut b, mut c, mut d, mut e, mut f) = (vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (mut a, mut b, mut c, mut d, mut e, mut f) =
+      (vec![], vec![], vec![], vec![], vec![], vec![]);
     for _ in 0..rounds {
       // Defeat the per-thread cache.
       let _ = flow::to_javascript_cached(&files[(i + 1) % files.len()]);
@@ -52,7 +59,8 @@ fn run() {
       b.push(t.elapsed().as_secs_f64() * 1e3);
       let t = Instant::now();
       let parsed = stylex_stack::maybe_grow(64 << 20, 64 << 20, || {
-        let r = flow_parser::parse_program_without_file(false, None, Some(opts()), Ok(src.as_str()));
+        let r =
+          flow_parser::parse_program_without_file(false, None, Some(opts()), Ok(src.as_str()));
         let el = t.elapsed().as_secs_f64() * 1e3;
         drop(r);
         el
@@ -105,9 +113,18 @@ fn run() {
 
 fn opts() -> flow_parser::ParseOptions {
   flow_parser::ParseOptions {
-    components: true, enums: true, pattern_matching: true, records: false,
-    esproposal_decorators: true, types: true, ambiguous_types: true,
-    enable_types_in_comments: false, use_strict: false, module_ref_prefix: None,
-    ambient: false, allow_return_outside_function: false, oxc_type_feature_parser_rules: false,
+    components: true,
+    enums: true,
+    pattern_matching: true,
+    records: false,
+    esproposal_decorators: true,
+    types: true,
+    ambiguous_types: true,
+    enable_types_in_comments: false,
+    use_strict: false,
+    module_ref_prefix: None,
+    ambient: false,
+    allow_return_outside_function: false,
+    oxc_type_feature_parser_rules: false,
   }
 }

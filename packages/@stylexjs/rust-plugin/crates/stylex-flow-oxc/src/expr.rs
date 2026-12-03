@@ -74,7 +74,11 @@ fn has_surrogate_escape(raw: &str) -> bool {
         let rest = &raw[i + 2..];
         let hex = rest.strip_prefix('{').unwrap_or(rest);
         let hex = hex.trim_start_matches('0');
-        if hex.len() >= 2 && matches!(&hex[..2].to_ascii_lowercase()[..], "d8" | "d9" | "da" | "db" | "dc" | "dd" | "de" | "df")
+        if hex.len() >= 2
+          && matches!(
+            &hex[..2].to_ascii_lowercase()[..],
+            "d8" | "d9" | "da" | "db" | "dc" | "dd" | "de" | "df"
+          )
         {
           return true;
         }
@@ -94,11 +98,15 @@ impl<'a> Cx<'a, '_> {
     let mut layers = Vec::new();
     let len = self.bytes.len() as u32;
     loop {
-      let Some(open) = self.prev_sig(start) else { break };
+      let Some(open) = self.prev_sig(start) else {
+        break;
+      };
       if self.byte(open) != b'(' {
         break;
       }
-      let Some(close) = self.next_sig(end, len) else { break };
+      let Some(close) = self.next_sig(end, len) else {
+        break;
+      };
       if self.byte(close) != b')' {
         break;
       }
@@ -112,7 +120,11 @@ impl<'a> Cx<'a, '_> {
   /// Wraps `expr` in the parentheses around it, as oxc keeps them
   /// (`preserve_parens`). `owner`: the `(` of the parent's own syntax that
   /// encloses the expression alone (`if (x)`, `f(x)`), not a group.
-  pub(crate) fn parenthesize(&self, mut expr: Expression<'a>, owner: Option<u32>) -> Expression<'a> {
+  pub(crate) fn parenthesize(
+    &self,
+    mut expr: Expression<'a>,
+    owner: Option<u32>,
+  ) -> Expression<'a> {
     let span = expr.span();
     let mut layers = self.paren_layers(span.start, span.end);
     if let (Some(owner), Some(&(open, _))) = (owner, layers.last())
@@ -128,7 +140,11 @@ impl<'a> Cx<'a, '_> {
           _ => {},
         }
       }
-      expr = Expression::ParenthesizedExpression(self.alloc(ParenthesizedExpression::new(Span::new(open, close), expr, &self.b)));
+      expr = Expression::ParenthesizedExpression(self.alloc(ParenthesizedExpression::new(
+        Span::new(open, close),
+        expr,
+        &self.b,
+      )));
     }
     expr
   }
@@ -160,7 +176,11 @@ impl<'a> Cx<'a, '_> {
     Span::new(own.start.min(first.start), own.end.max(last.end))
   }
 
-  pub(crate) fn string_literal(&self, loc: &Loc, lit: &ast::StringLiteral<Loc>) -> R<StringLiteral<'a>> {
+  pub(crate) fn string_literal(
+    &self,
+    loc: &Loc,
+    lit: &ast::StringLiteral<Loc>,
+  ) -> R<StringLiteral<'a>> {
     let span = self.span(loc);
     self.string_at(span, &lit.value)
   }
@@ -180,10 +200,19 @@ impl<'a> Cx<'a, '_> {
         oxc_str::JSStr::from_str_in(value, &self.b)
       }
     };
-    Ok(StringLiteral::new(span, value, Some(oxc_str::Str::from(raw)), &self.b))
+    Ok(StringLiteral::new(
+      span,
+      value,
+      Some(oxc_str::Str::from(raw)),
+      &self.b,
+    ))
   }
 
-  pub(crate) fn number_literal(&self, loc: &Loc, lit: &ast::NumberLiteral<Loc>) -> R<NumericLiteral<'a>> {
+  pub(crate) fn number_literal(
+    &self,
+    loc: &Loc,
+    lit: &ast::NumberLiteral<Loc>,
+  ) -> R<NumericLiteral<'a>> {
     let span = self.span(loc);
     let raw = self.slice(span.start, span.end);
     let bytes = raw.as_bytes();
@@ -207,12 +236,22 @@ impl<'a> Cx<'a, '_> {
     } else {
       self.decimal_base(raw, lit.value)
     };
-    Ok(NumericLiteral::new(span, lit.value, Some(oxc_str::Str::from(raw)), base, &self.b))
+    Ok(NumericLiteral::new(
+      span,
+      lit.value,
+      Some(oxc_str::Str::from(raw)),
+      base,
+      &self.b,
+    ))
   }
 
   fn decimal_base(&self, raw: &str, value: f64) -> NumberBase {
     if raw.contains(['e', 'E']) {
-      if value.fract() == 0.0 { NumberBase::Decimal } else { NumberBase::Float }
+      if value.fract() == 0.0 {
+        NumberBase::Decimal
+      } else {
+        NumberBase::Float
+      }
     } else if raw.contains('.') {
       NumberBase::Float
     } else {
@@ -226,7 +265,10 @@ impl<'a> Cx<'a, '_> {
     let digits = raw.strip_suffix('n').unwrap_or(raw);
     if digits.len() > 1
       && digits.as_bytes()[0] == b'0'
-      && matches!(digits.as_bytes()[1], b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
+      && matches!(
+        digits.as_bytes()[1],
+        b'x' | b'X' | b'o' | b'O' | b'b' | b'B'
+      )
     {
       return unsupported("non-decimal bigints", span.start);
     }
@@ -235,7 +277,13 @@ impl<'a> Cx<'a, '_> {
     } else {
       oxc_str::Str::from(digits)
     };
-    Ok(BigIntLiteral::new(span, value, Some(oxc_str::Str::from(raw)), BigintBase::Decimal, &self.b))
+    Ok(BigIntLiteral::new(
+      span,
+      value,
+      Some(oxc_str::Str::from(raw)),
+      BigintBase::Decimal,
+      &self.b,
+    ))
   }
 
   fn regexp_literal(&self, loc: &Loc) -> R<RegExpLiteral<'a>> {
@@ -247,7 +295,7 @@ impl<'a> Cx<'a, '_> {
     let pattern = &raw[1..last];
     let mut flags = RegExpFlags::empty();
     for c in raw[last + 1..].chars() {
-      flags |= match c {
+      let flag = match c {
         'g' => RegExpFlags::G,
         'i' => RegExpFlags::I,
         'm' => RegExpFlags::M,
@@ -258,14 +306,27 @@ impl<'a> Cx<'a, '_> {
         'v' => RegExpFlags::V,
         _ => return unsupported("regular expression flags", span.start),
       };
+      // oxc refuses a repeated flag, and `u` with `v`.
+      if flags.contains(flag)
+        || (flag == RegExpFlags::V && flags.contains(RegExpFlags::U))
+        || (flag == RegExpFlags::U && flags.contains(RegExpFlags::V))
+      {
+        return unsupported("regular expression flags", span.start);
+      }
+      flags |= flag;
     }
-    Ok(RegExpLiteral::new(span, RegExp {
+    Ok(RegExpLiteral::new(
+      span,
+      RegExp {
         pattern: RegExpPattern {
           text: oxc_str::Str::from(pattern),
           pattern: None,
         },
         flags,
-      }, Some(oxc_str::Str::from(raw)), &self.b))
+      },
+      Some(oxc_str::Str::from(raw)),
+      &self.b,
+    ))
   }
 
   pub(crate) fn template_literal(
@@ -296,7 +357,9 @@ impl<'a> Cx<'a, '_> {
       } else {
         let next: &Expression<'a> = &expressions[index];
         match self.prev_sig(next.span().start) {
-          Some(open) if self.byte(open) == b'{' && open >= 1 && self.byte(open - 1) == b'$' => open - 1,
+          Some(open) if self.byte(open) == b'{' && open >= 1 && self.byte(open - 1) == b'$' => {
+            open - 1
+          },
           _ => return unsupported("template layout", span.start),
         }
       };
@@ -307,20 +370,25 @@ impl<'a> Cx<'a, '_> {
         } else {
           oxc_str::Str::from(raw_text)
         };
-        // Bad escapes (tagged templates) and lone surrogates: as oxc cooks them.
-        let cooked = if tagged || has_surrogate_escape(raw_text) {
-          match crate::subparse::template_cooked(self.b.allocator, raw_text, tagged) {
-            Some(cooked) => cooked,
-            None => return unsupported("template escapes", start),
-          }
-        } else {
-          Some(oxc_str::JSStr::from_str_in(&quasi.value.cooked, &self.b))
+        // Escapes: cooked as oxc cooks them (by oxc, on the element alone),
+        // so bad escapes are errors untagged and `None` tagged.
+        let Some(cooked) = crate::subparse::template_cooked(self.b.allocator, raw_text, tagged)
+        else {
+          return unsupported("template escapes", start);
         };
         (raw, cooked)
       } else {
-        (oxc_str::Str::from(raw_text), Some(oxc_str::JSStr::from(raw_text)))
+        (
+          oxc_str::Str::from(raw_text),
+          Some(oxc_str::JSStr::from(raw_text)),
+        )
       };
-      quasis.push(TemplateElement::new(Span::new(start, end), TemplateElementValue { raw, cooked }, quasi.tail, &self.b));
+      quasis.push(TemplateElement::new(
+        Span::new(start, end),
+        TemplateElementValue { raw, cooked },
+        quasi.tail,
+        &self.b,
+      ));
     }
     Ok(TemplateLiteral::new(span, quasis, expressions, &self.b))
   }
@@ -345,16 +413,29 @@ impl<'a> Cx<'a, '_> {
     Ok(out)
   }
 
-  pub(crate) fn spread(&self, spread: &ast::expression::SpreadElement<Loc, Loc>) -> R<SpreadElement<'a>> {
+  pub(crate) fn spread(
+    &self,
+    spread: &ast::expression::SpreadElement<Loc, Loc>,
+  ) -> R<SpreadElement<'a>> {
     let argument = self.expr(&spread.argument, None)?;
     let span = self.from_child(&spread.loc, argument.span());
-    Ok(SpreadElement::new(Span::new(self.span(&spread.loc).start, span.end), argument, &self.b))
+    Ok(SpreadElement::new(
+      Span::new(self.span(&spread.loc).start, span.end),
+      argument,
+      &self.b,
+    ))
   }
 
-  pub(crate) fn property_key(&self, key: &ast::expression::object::Key<Loc, Loc>) -> R<(PropertyKey<'a>, bool)> {
+  pub(crate) fn property_key(
+    &self,
+    key: &ast::expression::object::Key<Loc, Loc>,
+  ) -> R<(PropertyKey<'a>, bool)> {
     use ast::expression::object::Key as K;
     Ok(match key {
-      K::Identifier(id) => (PropertyKey::StaticIdentifier(self.alloc(self.ident_name(id))), false),
+      K::Identifier(id) => (
+        PropertyKey::StaticIdentifier(self.alloc(self.ident_name(id))),
+        false,
+      ),
       K::StringLiteral((loc, lit)) => {
         let lit = self.string_literal(loc, lit)?;
         (PropertyKey::StringLiteral(self.alloc(lit)), false)
@@ -367,8 +448,14 @@ impl<'a> Cx<'a, '_> {
         let lit = self.bigint_literal(loc)?;
         (PropertyKey::BigIntLiteral(self.alloc(lit)), false)
       },
-      K::PrivateName(name) => (PropertyKey::PrivateIdentifier(self.alloc(self.private_name(name)?)), false),
-      K::Computed(computed) => (PropertyKey::from(self.expr(&computed.expression, None)?), true),
+      K::PrivateName(name) => (
+        PropertyKey::PrivateIdentifier(self.alloc(self.private_name(name)?)),
+        false,
+      ),
+      K::Computed(computed) => (
+        PropertyKey::from(self.expr(&computed.expression, None)?),
+        true,
+      ),
     })
   }
 
@@ -381,7 +468,11 @@ impl<'a> Cx<'a, '_> {
       return unsupported("private name", end);
     }
     let span = Span::new(start, end);
-    Ok(PrivateIdentifier::new(span, self.ident(&name.name, Span::new(start + 1, end)), &self.b))
+    Ok(PrivateIdentifier::new(
+      span,
+      self.ident(&name.name, Span::new(start + 1, end)),
+      &self.b,
+    ))
   }
 
   fn member(
@@ -394,11 +485,17 @@ impl<'a> Cx<'a, '_> {
     use ast::expression::member::Property as P;
     let span = self.from_child(loc, object.span());
     Ok(match &member.property {
-      P::PropertyIdentifier(id) => MemberExpression::StaticMemberExpression(self.alloc(StaticMemberExpression::new(span, object, self.ident_name(id), optional, &self.b))),
-      P::PropertyPrivateName(name) => MemberExpression::PrivateFieldExpression(self.alloc(PrivateFieldExpression::new(span, object, self.private_name(name)?, optional, &self.b))),
+      P::PropertyIdentifier(id) => MemberExpression::StaticMemberExpression(self.alloc(
+        StaticMemberExpression::new(span, object, self.ident_name(id), optional, &self.b),
+      )),
+      P::PropertyPrivateName(name) => MemberExpression::PrivateFieldExpression(self.alloc(
+        PrivateFieldExpression::new(span, object, self.private_name(name)?, optional, &self.b),
+      )),
       P::PropertyExpression(e) => {
         let expression = self.expr(e, None)?;
-        MemberExpression::ComputedMemberExpression(self.alloc(ComputedMemberExpression::new(span, object, expression, optional, &self.b)))
+        MemberExpression::ComputedMemberExpression(self.alloc(ComputedMemberExpression::new(
+          span, object, expression, optional, &self.b,
+        )))
       },
     })
   }
@@ -412,7 +509,9 @@ impl<'a> Cx<'a, '_> {
   ) -> R<CallExpression<'a>> {
     let arguments = self.arguments(&call.arguments)?;
     let span = self.from_child(loc, callee.span());
-    Ok(CallExpression::new(span, callee, None, arguments, optional, &self.b))
+    Ok(CallExpression::new(
+      span, callee, None, arguments, optional, &self.b,
+    ))
   }
 
   fn is_chain(e: &FExpr) -> bool {
@@ -444,7 +543,12 @@ impl<'a> Cx<'a, '_> {
           },
         };
         let object = self.chain_object(&inner.member.object)?;
-        Ok(ChainElement::from(self.member(loc, &inner.member, object, optional)?))
+        Ok(ChainElement::from(self.member(
+          loc,
+          &inner.member,
+          object,
+          optional,
+        )?))
       },
       X::OptionalCall { loc, inner } => {
         let optional = match inner.optional {
@@ -486,14 +590,28 @@ impl<'a> Cx<'a, '_> {
   pub(crate) fn expr_node(&self, e: &FExpr) -> R<Expression<'a>> {
     Ok(match &**e {
       X::Identifier { inner, .. } => Expression::Identifier(self.alloc(self.ident_ref(inner))),
-      X::This { loc, .. } => Expression::ThisExpression(self.alloc(ThisExpression::new(self.span(loc), &self.b))),
+      X::This { loc, .. } => {
+        Expression::ThisExpression(self.alloc(ThisExpression::new(self.span(loc), &self.b)))
+      },
       X::Super { loc, .. } => Expression::Super(self.alloc(Super::new(self.span(loc), &self.b))),
-      X::StringLiteral { loc, inner } => Expression::StringLiteral(self.alloc(self.string_literal(loc, inner)?)),
-      X::BooleanLiteral { loc, inner } => Expression::BooleanLiteral(self.alloc(BooleanLiteral::new(self.span(loc), inner.value, &self.b))),
-      X::NullLiteral { loc, .. } => Expression::NullLiteral(self.alloc(NullLiteral::new(self.span(loc), &self.b))),
-      X::NumberLiteral { loc, inner } => Expression::NumericLiteral(self.alloc(self.number_literal(loc, inner)?)),
-      X::BigIntLiteral { loc, .. } => Expression::BigIntLiteral(self.alloc(self.bigint_literal(loc)?)),
-      X::RegExpLiteral { loc, .. } => Expression::RegExpLiteral(self.alloc(self.regexp_literal(loc)?)),
+      X::StringLiteral { loc, inner } => {
+        Expression::StringLiteral(self.alloc(self.string_literal(loc, inner)?))
+      },
+      X::BooleanLiteral { loc, inner } => Expression::BooleanLiteral(
+        self.alloc(BooleanLiteral::new(self.span(loc), inner.value, &self.b)),
+      ),
+      X::NullLiteral { loc, .. } => {
+        Expression::NullLiteral(self.alloc(NullLiteral::new(self.span(loc), &self.b)))
+      },
+      X::NumberLiteral { loc, inner } => {
+        Expression::NumericLiteral(self.alloc(self.number_literal(loc, inner)?))
+      },
+      X::BigIntLiteral { loc, .. } => {
+        Expression::BigIntLiteral(self.alloc(self.bigint_literal(loc)?))
+      },
+      X::RegExpLiteral { loc, .. } => {
+        Expression::RegExpLiteral(self.alloc(self.regexp_literal(loc)?))
+      },
       X::TemplateLiteral { loc, inner } => {
         let tpl = self.template_literal(loc, inner, false)?;
         Expression::TemplateLiteral(self.alloc(tpl))
@@ -502,7 +620,9 @@ impl<'a> Cx<'a, '_> {
         let tag = self.expr(&inner.tag, None)?;
         let quasi = self.template_literal(&inner.quasi.0, &inner.quasi.1, true)?;
         let span = self.cover(loc, tag.span(), quasi.span);
-        Expression::TaggedTemplateExpression(self.alloc(TaggedTemplateExpression::new(span, tag, None, quasi, &self.b)))
+        Expression::TaggedTemplateExpression(self.alloc(TaggedTemplateExpression::new(
+          span, tag, None, quasi, &self.b,
+        )))
       },
       X::Array { loc, inner } => {
         let span = self.span(loc);
@@ -511,7 +631,9 @@ impl<'a> Cx<'a, '_> {
         let len = self.bytes.len() as u32;
         for element in inner.elements.iter() {
           let converted = match element {
-            ast::expression::ArrayElement::Expression(e) => ArrayExpressionElement::from(self.expr(e, None)?),
+            ast::expression::ArrayElement::Expression(e) => {
+              ArrayExpressionElement::from(self.expr(e, None)?)
+            },
             ast::expression::ArrayElement::Spread(spread) => {
               ArrayExpressionElement::SpreadElement(self.alloc(self.spread(spread)?))
             },
@@ -519,7 +641,9 @@ impl<'a> Cx<'a, '_> {
               let Some(comma) = self.next_sig(cursor, len).filter(|&c| self.byte(c) == b',') else {
                 return unsupported("array hole", cursor);
               };
-              ArrayExpressionElement::Elision(self.alloc(Elision::new(Span::new(comma, comma + 1), &self.b)))
+              ArrayExpressionElement::Elision(
+                self.alloc(Elision::new(Span::new(comma, comma + 1), &self.b)),
+              )
             },
           };
           let end = converted.span().end;
@@ -536,7 +660,11 @@ impl<'a> Cx<'a, '_> {
         for property in inner.properties.iter() {
           properties.push(self.object_property(property)?);
         }
-        Expression::ObjectExpression(self.alloc(ObjectExpression::new(self.span(loc), properties, &self.b)))
+        Expression::ObjectExpression(self.alloc(ObjectExpression::new(
+          self.span(loc),
+          properties,
+          &self.b,
+        )))
       },
       X::Function { loc, inner } => {
         let function = self.function(loc, inner, FunctionType::FunctionExpression)?;
@@ -564,11 +692,15 @@ impl<'a> Cx<'a, '_> {
           U::Void => UnaryOperator::Void,
           U::Delete => UnaryOperator::Delete,
           U::Await => {
-            return Ok(Expression::AwaitExpression(self.alloc(AwaitExpression::new(span, argument, &self.b))));
+            return Ok(Expression::AwaitExpression(
+              self.alloc(AwaitExpression::new(span, argument, &self.b)),
+            ));
           },
           U::Nonnull => return unsupported("non-null assertions", own.start),
         };
-        Expression::UnaryExpression(self.alloc(UnaryExpression::new(span, operator, argument, &self.b)))
+        Expression::UnaryExpression(
+          self.alloc(UnaryExpression::new(span, operator, argument, &self.b)),
+        )
       },
       X::Update { loc, inner } => {
         let argument = self.simple_target(&inner.argument)?;
@@ -576,13 +708,25 @@ impl<'a> Cx<'a, '_> {
           ast::expression::UpdateOperator::Increment => UpdateOperator::Increment,
           ast::expression::UpdateOperator::Decrement => UpdateOperator::Decrement,
         };
-        Expression::UpdateExpression(self.alloc(UpdateExpression::new(self.span(loc), operator, inner.prefix, argument, &self.b)))
+        Expression::UpdateExpression(self.alloc(UpdateExpression::new(
+          self.span(loc),
+          operator,
+          inner.prefix,
+          argument,
+          &self.b,
+        )))
       },
       X::Binary { loc, inner } => {
         let left = self.expr(&inner.left, None)?;
         let right = self.expr(&inner.right, None)?;
         let span = self.cover(loc, left.span(), right.span());
-        Expression::BinaryExpression(self.alloc(BinaryExpression::new(span, left, binary_operator(&inner.operator), right, &self.b)))
+        Expression::BinaryExpression(self.alloc(BinaryExpression::new(
+          span,
+          left,
+          binary_operator(&inner.operator),
+          right,
+          &self.b,
+        )))
       },
       X::Logical { loc, inner } => {
         let left = self.expr(&inner.left, None)?;
@@ -593,21 +737,31 @@ impl<'a> Cx<'a, '_> {
           ast::expression::LogicalOperator::And => LogicalOperator::And,
           ast::expression::LogicalOperator::NullishCoalesce => LogicalOperator::Coalesce,
         };
-        Expression::LogicalExpression(self.alloc(LogicalExpression::new(span, left, operator, right, &self.b)))
+        Expression::LogicalExpression(
+          self.alloc(LogicalExpression::new(span, left, operator, right, &self.b)),
+        )
       },
       X::Conditional { loc, inner } => {
         let test = self.expr(&inner.test, None)?;
         let consequent = self.expr(&inner.consequent, None)?;
         let alternate = self.expr(&inner.alternate, None)?;
         let span = self.cover(loc, test.span(), alternate.span());
-        Expression::ConditionalExpression(self.alloc(ConditionalExpression::new(span, test, consequent, alternate, &self.b)))
+        Expression::ConditionalExpression(self.alloc(ConditionalExpression::new(
+          span, test, consequent, alternate, &self.b,
+        )))
       },
       X::Assignment { loc, inner } => {
         let left = self.assign_target(&inner.left)?;
         let right = self.expr(&inner.right, None)?;
         let own = self.span(loc);
         let span = Span::new(own.start, own.end.max(right.span().end));
-        Expression::AssignmentExpression(self.alloc(AssignmentExpression::new(span, assignment_operator(&inner.operator), left, right, &self.b)))
+        Expression::AssignmentExpression(self.alloc(AssignmentExpression::new(
+          span,
+          assignment_operator(&inner.operator),
+          left,
+          right,
+          &self.b,
+        )))
       },
       X::Sequence { inner, loc } => {
         let mut expressions = self.vec_with(inner.expressions.len());
@@ -618,7 +772,11 @@ impl<'a> Cx<'a, '_> {
           return unsupported("empty sequence", self.start(loc));
         };
         let span = Span::new(first.span().start, last.span().end);
-        Expression::SequenceExpression(self.alloc(SequenceExpression::new(span, expressions, &self.b)))
+        Expression::SequenceExpression(self.alloc(SequenceExpression::new(
+          span,
+          expressions,
+          &self.b,
+        )))
       },
       X::Member { loc, inner } => {
         let object = self.expr(&inner.object, None)?;
@@ -641,7 +799,13 @@ impl<'a> Cx<'a, '_> {
           None => self.vec(),
         };
         let own = self.span(loc);
-        Expression::NewExpression(self.alloc(NewExpression::new(Span::new(own.start, own.end.max(callee.span().end)), callee, None, arguments, &self.b)))
+        Expression::NewExpression(self.alloc(NewExpression::new(
+          Span::new(own.start, own.end.max(callee.span().end)),
+          callee,
+          None,
+          arguments,
+          &self.b,
+        )))
       },
       X::Import { loc, inner } => {
         let start = self.start(loc);
@@ -659,12 +823,24 @@ impl<'a> Cx<'a, '_> {
           Some(ast::statement::ImportPhase::Defer) => Some(ImportPhase::Defer),
           None => None,
         };
-        Expression::ImportExpression(self.alloc(ImportExpression::new(self.span(loc), source, options, phase, &self.b)))
+        Expression::ImportExpression(self.alloc(ImportExpression::new(
+          self.span(loc),
+          source,
+          options,
+          phase,
+          &self.b,
+        )))
       },
       X::MetaProperty { loc, inner } => {
         let span = self.span(loc);
         match (&*inner.meta.name, &*inner.property.name) {
+          ("new", "target") if self.regular_depth.get() == 0 => {
+            return unsupported("new.target outside a function", span.start);
+          },
           ("new", "target") => Expression::NewTarget(self.alloc(NewTarget::new(span, &self.b))),
+          ("import", "meta") if !self.module.get() => {
+            return unsupported("import.meta in a script", span.start);
+          },
           ("import", "meta") => Expression::ImportMeta(self.alloc(ImportMeta::new(span, &self.b))),
           _ => return unsupported("meta property", span.start),
         }
@@ -675,30 +851,53 @@ impl<'a> Cx<'a, '_> {
           None => None,
         };
         let own = self.span(loc);
-        let end = argument.as_ref().map_or(own.end, |a| own.end.max(a.span().end));
-        Expression::YieldExpression(self.alloc(YieldExpression::new(Span::new(own.start, end), inner.delegate, argument, &self.b)))
+        let end = argument
+          .as_ref()
+          .map_or(own.end, |a| own.end.max(a.span().end));
+        Expression::YieldExpression(self.alloc(YieldExpression::new(
+          Span::new(own.start, end),
+          inner.delegate,
+          argument,
+          &self.b,
+        )))
       },
-      X::JSXElement { loc, inner } => Expression::JSXElement(self.alloc(self.jsx_element(loc, inner)?)),
-      X::JSXFragment { loc, inner } => Expression::JSXFragment(self.alloc(self.jsx_fragment(loc, inner)?)),
+      X::JSXElement { loc, inner } => {
+        Expression::JSXElement(self.alloc(self.jsx_element(loc, inner)?))
+      },
+      X::JSXFragment { loc, inner } => {
+        Expression::JSXFragment(self.alloc(self.jsx_fragment(loc, inner)?))
+      },
       X::Match { loc, .. } => match self.take_match(loc)? {
         crate::subparse::Parsed::Expression(e) => e,
         crate::subparse::Parsed::Statement(_) => return unsupported("match", self.start(loc)),
       },
       X::Record { loc, .. } => return unsupported("records", self.start(loc)),
       X::ModuleRefLiteral { loc, .. } => return unsupported("module references", self.start(loc)),
-      X::TypeCast { .. } | X::AsExpression { .. } | X::AsConstExpression { .. } | X::TSSatisfies { .. } => {
+      X::TypeCast { .. }
+      | X::AsExpression { .. }
+      | X::AsConstExpression { .. }
+      | X::TSSatisfies { .. } => {
         return unsupported("cast", self.start(e.loc()));
       },
     })
   }
 
-  fn object_property(&self, property: &ast::expression::object::Property<Loc, Loc>) -> R<ObjectPropertyKind<'a>> {
+  fn object_property(
+    &self,
+    property: &ast::expression::object::Property<Loc, Loc>,
+  ) -> R<ObjectPropertyKind<'a>> {
     use ast::expression::object::{NormalProperty as N, Property as P};
     match property {
       P::SpreadProperty(spread) => {
         let argument = self.expr(&spread.argument, None)?;
         let own = self.span(&spread.loc);
-        Ok(ObjectPropertyKind::SpreadProperty(self.alloc(SpreadElement::new(Span::new(own.start, own.end.max(argument.span().end)), argument, &self.b))))
+        Ok(ObjectPropertyKind::SpreadProperty(self.alloc(
+          SpreadElement::new(
+            Span::new(own.start, own.end.max(argument.span().end)),
+            argument,
+            &self.b,
+          ),
+        )))
       },
       P::NormalProperty(normal) => {
         let (loc, key, value, kind, method, shorthand) = match normal {
@@ -710,27 +909,61 @@ impl<'a> Cx<'a, '_> {
           } => {
             let (key, computed) = self.property_key(key)?;
             let value = self.expr(value, None)?;
-            (loc, (key, computed), value, PropertyKind::Init, false, *shorthand)
+            (
+              loc,
+              (key, computed),
+              value,
+              PropertyKind::Init,
+              false,
+              *shorthand,
+            )
           },
           N::Method { loc, key, value } => {
             let key = self.property_key(key)?;
             let function = self.method_function(&value.0, &value.1)?;
-            (loc, key, Expression::FunctionExpression(self.alloc(function)), PropertyKind::Init, true, false)
+            (
+              loc,
+              key,
+              Expression::FunctionExpression(self.alloc(function)),
+              PropertyKind::Init,
+              true,
+              false,
+            )
           },
-          N::Get { loc, key, value, .. } => {
+          N::Get {
+            loc, key, value, ..
+          } => {
             let key = self.property_key(key)?;
             let function = self.method_function(&value.0, &value.1)?;
-            (loc, key, Expression::FunctionExpression(self.alloc(function)), PropertyKind::Get, false, false)
+            (
+              loc,
+              key,
+              Expression::FunctionExpression(self.alloc(function)),
+              PropertyKind::Get,
+              false,
+              false,
+            )
           },
-          N::Set { loc, key, value, .. } => {
+          N::Set {
+            loc, key, value, ..
+          } => {
             let key = self.property_key(key)?;
             let function = self.method_function(&value.0, &value.1)?;
-            (loc, key, Expression::FunctionExpression(self.alloc(function)), PropertyKind::Set, false, false)
+            (
+              loc,
+              key,
+              Expression::FunctionExpression(self.alloc(function)),
+              PropertyKind::Set,
+              false,
+              false,
+            )
           },
         };
         let own = self.span(loc);
         let span = Span::new(own.start, own.end.max(value.span().end));
-        Ok(ObjectPropertyKind::ObjectProperty(self.alloc(ObjectProperty::new(span, kind, key.0, value, method, shorthand, key.1, &self.b))))
+        Ok(ObjectPropertyKind::ObjectProperty(self.alloc(
+          ObjectProperty::new(span, kind, key.0, value, method, shorthand, key.1, &self.b),
+        )))
       },
     }
   }

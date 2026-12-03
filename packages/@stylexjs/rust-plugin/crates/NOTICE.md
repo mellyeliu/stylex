@@ -72,6 +72,12 @@ the oxc front end binds namespaces as SWC's resolver does.
 Flow's Rust parser, vendored with small changes (see `PROVENANCE.md`). The oxc
 front end parses Flow files with it.
 
+[`crates/stylex-flow-oxc`](./stylex-flow-oxc) converts that parser's AST into
+oxc's AST. It reads Flow's AST types and copies no Flow code. Its trees must
+equal what `oxc_parser` 0.158.0 (MIT, <https://github.com/oxc-project/oxc>)
+parses from the same text, so a few of its rules (spans, directives, JSX
+element names, number bases) follow that crate's parser.
+
 ## Everything else
 
 Registry dependencies carry their own licence files; `Cargo.lock` records their
