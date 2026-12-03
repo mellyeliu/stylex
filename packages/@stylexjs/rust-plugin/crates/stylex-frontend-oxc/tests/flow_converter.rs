@@ -130,9 +130,7 @@ fn statements_and_expressions() {
   );
   converts("function* g() { yield; yield 1; yield* h(); } async () => { await x; };");
   converts("`a${b}c${`d${e}`}f`; tag`x${y}z`; String.raw`\\n`;");
-  converts(
-    "/a\\/b[/]/gimsuy; /x/d; 0x1F; 0o17; 0b101; 017; 08; 1_000; 1e3; 1.5e-3; .5; 10n; 1_0n;",
-  );
+  converts("/a\\/b[/]/gimsuy; /x/d; 0x1F; 0o17; 0b101; 017; 08; 1_000; 1e3; 1.5e-3; .5; 10n;");
   converts("'a\\'b'; \"c\\\"d\"; '\\u0041\\x41\\101'; 'line\\\ncontinued';");
 }
 
@@ -262,7 +260,10 @@ fn trivia_and_layout() {
   converts("#!/usr/bin/env node\nconst a = 1;");
   converts("const a = 1;\r\nconst b: number = 2;\r\n");
   converts("const a\u{2028}= 1;\u{00A0}const b = '\u{2028}';");
-  converts("const \\u0061b = 1; const c = a\\u{62};");
+  refused(
+    "const \\u0061b = 1; const c = a\\u{62};",
+    "escaped identifier",
+  );
   converts("const f = (x: number /* c */): string /* d */ => String(x);");
 }
 
@@ -445,6 +446,27 @@ fn review_cases_3() {
     "await in a match outside a module",
   );
   converts("async function f() { match (x) { _ => { await g(); } } }");
+}
+
+#[test]
+fn review_cases_4() {
+  // Numbers are read as oxc reads them (value bits and spelling).
+  converts("const x: number = 0x10000000000000801 + 0b101 + 0o17 + 1_000 + 0.1 + 1e21 + .5 + 5.;");
+  converts("const o = {0x10000000000000801: 1}; enum E { A = -0x10000000000000801 }");
+  refused("const x: number = 1e1_;", "number spelling");
+  refused("const x: number = 1e+1_;", "number spelling");
+  refused("const x = 1_0n;", "bigint separators");
+  // A field ends where oxc ends it.
+  refused("class C { x: T y }", "class field boundary");
+  refused("class C { x: number = 0_1; }", "number spelling");
+  converts("class C { x: T\n y; z = 1\n w }");
+  // Escaped names: left to oxc.
+  refused("const x: T = <\\u0074his />;", "escaped JSX name");
+  refused("const x: T = <A \\u0074his=\"b\" />;", "escaped JSX name");
+  refused("var \\u0061 = 1;", "escaped identifier");
+  // Flow drops a static block's decorators; oxc refuses them.
+  refused("class C { @dec static {} }", "decorated static block");
+  converts("class C { m() {} static {} }");
 }
 
 /// A file the converter refuses is refused on every read (the second read

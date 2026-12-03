@@ -134,6 +134,28 @@ pub(crate) fn string_value<'a>(allocator: &'a Allocator, raw: &str) -> Option<ox
   }
 }
 
+/// The value and base oxc reads from the number literal `raw`, if oxc
+/// accepts it.
+pub(crate) fn number(allocator: &Allocator, raw: &str) -> Option<(f64, NumberBase)> {
+  let text: &str = allocator.alloc_str(&format!("({raw})"));
+  let ret = oxc_parser::Parser::new(allocator, text, oxc_span::SourceType::mjs()).parse();
+  if !ret.diagnostics.is_empty() {
+    return None;
+  }
+  let Some(Statement::ExpressionStatement(expr)) = ret.program.body.into_iter().next() else {
+    return None;
+  };
+  match expr.unbox().expression {
+    Expression::ParenthesizedExpression(paren) => match paren.unbox().expression {
+      Expression::NumericLiteral(lit) if lit.span.size() as usize == raw.len() => {
+        Some((lit.value, lit.base))
+      },
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
 /// The cooked value oxc gives a template element whose raw text is `raw`,
 /// in a tagged template (`tagged`, where a bad escape cooks to `None`) or
 /// not.

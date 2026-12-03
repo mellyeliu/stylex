@@ -432,6 +432,7 @@ impl<'a> Cx<'a, '_> {
         B::AbstractProperty(p) => return unsupported("abstract properties", self.start(&p.loc)),
       }
     }
+    self.check_member_boundaries(&class.body.loc, &body)?;
     let body = self.alloc(ClassBody::new(self.span(&class.body.loc), body, &self.b));
     // A class starts at its first decorator.
     let own = self.span(loc);
@@ -465,6 +466,85 @@ impl<'a> Cx<'a, '_> {
       false,
       &self.b,
     ))
+  }
+
+  /// Refuses class members oxc would read otherwise: a field with no `;`
+  /// that the next member continues or follows on the same line (`x: T y`
+  /// reads `x    y`), and a decorated static block (Flow drops the
+  /// decorators; oxc refuses them).
+  fn check_member_boundaries(&self, body_loc: &Loc, elements: &[ClassElement<'a>]) -> R<()> {
+    let body = self.span(body_loc);
+    let close = body.end.saturating_sub(1);
+    let mut previous_end = body.start + 1;
+    for element in elements {
+      let span = element.span();
+      if let ClassElement::StaticBlock(_) = element
+        && (self.byte(span.start) == b'@'
+          || self
+            .keyword_between("@", previous_end, span.start, &[])
+            .is_some())
+      {
+        return unsupported("decorated static block", span.start);
+      }
+      previous_end = previous_end.max(span.end);
+      let has_value = match element {
+        ClassElement::PropertyDefinition(prop) => prop.value.is_some(),
+        ClassElement::AccessorProperty(prop) => prop.value.is_some(),
+        _ => continue,
+      };
+      if self.byte(span.end.saturating_sub(1)) == b';' {
+        continue;
+      }
+      let Some(next) = self.next_sig(span.end, close + 1) else {
+        continue;
+      };
+      if next == close || self.byte(next) == b';' {
+        continue;
+      }
+      let line_break =
+        self.text[span.end as usize..next as usize].contains(['\n', '\r', '\u{2028}', '\u{2029}']);
+      // A field with no value continues only into a method or a value.
+      let continues = if !has_value {
+        matches!(self.byte(next), b'(' | b'=' | b'<')
+      } else {
+        self.continues_expression(next)
+      };
+      if !line_break || continues {
+        return unsupported("class field boundary", next);
+      }
+    }
+    Ok(())
+  }
+
+  /// Whether the token at `next` would continue an expression before it.
+  fn continues_expression(&self, next: u32) -> bool {
+    matches!(
+      self.byte(next),
+      b'('
+        | b'['
+        | b'`'
+        | b'+'
+        | b'-'
+        | b'*'
+        | b'/'
+        | b'%'
+        | b'<'
+        | b'>'
+        | b'='
+        | b'!'
+        | b'&'
+        | b'|'
+        | b'^'
+        | b'?'
+        | b','
+        | b'.'
+        | b':'
+    ) || {
+      let rest = &self.text[next as usize..];
+      rest.starts_with("in")
+        && !rest[2..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+        || rest.starts_with("instanceof")
+    }
   }
 
   /// A `;` the rewrite left in a blanked class member ends the field before

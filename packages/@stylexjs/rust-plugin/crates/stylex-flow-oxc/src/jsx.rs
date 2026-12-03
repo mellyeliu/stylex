@@ -11,6 +11,10 @@ use crate::{Cx, R, unsupported};
 impl<'a> Cx<'a, '_> {
   fn jsx_identifier(&self, id: &jsx::Identifier<Loc, Loc>) -> JSXIdentifier<'a> {
     let span = self.span(&id.loc);
+    // Escapes: oxc refuses some (escaped keywords) by rules not checked here.
+    if self.slice(span.start, span.end).contains('\\') {
+      self.refuse("escaped JSX name", span.start);
+    }
     JSXIdentifier::new(
       span,
       oxc_str::Str::from(self.slice(span.start, span.end)),
@@ -53,6 +57,10 @@ impl<'a> Cx<'a, '_> {
   fn jsx_name(&self, name: &jsx::Name<Loc, Loc>) -> R<JSXElementName<'a>> {
     Ok(match name {
       jsx::Name::Identifier(id) => {
+        let span = self.span(&id.loc);
+        if self.slice(span.start, span.end).contains('\\') {
+          return unsupported("escaped JSX name", span.start);
+        }
         let text = &*id.name;
         let contains_dash = text.contains('-');
         let is_reference = !contains_dash

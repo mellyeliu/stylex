@@ -531,13 +531,17 @@ impl<'a> Cx<'a, '_> {
     }
   }
 
-  /// An identifier name: borrowed from the text when it is spelled there as
-  /// is, else copied (escapes).
+  /// An identifier name, borrowed from the text.
   pub(crate) fn ident(&self, name: &str, span: Span) -> Ident<'a> {
     let written = self.text.get(span.start as usize..span.end as usize);
     match written {
       Some(written) if written == name => Ident::from(written),
-      _ => Ident::from_str_in(name, &self.b),
+      _ => {
+        // Escapes (`\u0074his`): oxc refuses some (escaped keywords) by
+        // rules not checked here.
+        self.refuse("escaped identifier", span.start);
+        Ident::from_str_in(name, &self.b)
+      },
     }
   }
 

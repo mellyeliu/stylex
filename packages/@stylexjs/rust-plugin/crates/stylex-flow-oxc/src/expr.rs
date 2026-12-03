@@ -63,6 +63,43 @@ fn assignment_operator(op: &Option<ast::expression::AssignmentOperator>) -> Assi
   }
 }
 
+/// Whether `raw` is a decimal number without separators or a legacy leading
+/// zero (`12`, `1.5`, `.5`, `5.`, `1e-3`), which oxc reads as Rust's `f64`
+/// parser does.
+fn plain_decimal(raw: &str) -> bool {
+  let b = raw.as_bytes();
+  let mut i = 0;
+  let digits = |i: &mut usize| {
+    let start = *i;
+    while *i < b.len() && b[*i].is_ascii_digit() {
+      *i += 1;
+    }
+    *i - start
+  };
+  let int = digits(&mut i);
+  if int > 1 && b[0] == b'0' {
+    return false;
+  }
+  let mut frac = 0;
+  if i < b.len() && b[i] == b'.' {
+    i += 1;
+    frac = digits(&mut i);
+  }
+  if int + frac == 0 {
+    return false;
+  }
+  if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+    i += 1;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+      i += 1;
+    }
+    if digits(&mut i) == 0 {
+      return false;
+    }
+  }
+  i == b.len()
+}
+
 impl<'a> Cx<'a, '_> {
   /// The parentheses around `start..end`, innermost first: each pair's `(`
   /// and the end of its `)`.
@@ -215,30 +252,25 @@ impl<'a> Cx<'a, '_> {
     )))
   }
 
-  pub(crate) fn number_at(&self, span: Span, value: f64) -> R<NumericLiteral<'a>> {
-    // (A signed enum value's digits carry its magnitude.)
-    let value = value.abs();
+  /// A number literal's node, from its spelling at `span`, read as oxc reads
+  /// it (Flow's value can differ in the last bit, and Flow accepts some
+  /// spellings oxc refuses).
+  pub(crate) fn number_at(&self, span: Span, _flow_value: f64) -> R<NumericLiteral<'a>> {
     let raw = self.slice(span.start, span.end);
-    let bytes = raw.as_bytes();
-    let base = if bytes.len() > 1 && bytes[0] == b'0' {
-      match bytes[1] {
-        b'x' | b'X' => NumberBase::Hex,
-        b'o' | b'O' => NumberBase::Octal,
-        b'b' | b'B' => NumberBase::Binary,
-        b'0'..=b'9' | b'_' => {
-          if raw.contains(['.', 'e', 'E']) {
-            return unsupported("legacy number forms", span.start);
-          }
-          if raw.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
-            NumberBase::Octal
-          } else {
-            NumberBase::Decimal
-          }
-        },
-        _ => self.decimal_base(raw, value),
-      }
-    } else {
-      self.decimal_base(raw, value)
+    // oxc refuses a name or digit right after a number (`3in`).
+    let after = self.byte(span.end);
+    if after.is_ascii_alphanumeric() || matches!(after, b'_' | b'$' | b'\\') || after >= 0x80 {
+      return unsupported("number spelling", span.start);
+    }
+    let (value, base) = match plain_decimal(raw)
+      .then(|| raw.parse::<f64>().ok())
+      .flatten()
+    {
+      Some(value) => (value, self.decimal_base(raw, value)),
+      None => match crate::subparse::number(self.b.allocator, raw) {
+        Some(read) => read,
+        None => return unsupported("number spelling", span.start),
+      },
     };
     Ok(NumericLiteral::new(
       span,
@@ -279,11 +311,15 @@ impl<'a> Cx<'a, '_> {
     {
       return unsupported("non-decimal bigints", span.start);
     }
-    let value = if digits.contains('_') {
-      oxc_str::Str::from_str_in(&digits.replace('_', ""), &self.b)
-    } else {
-      oxc_str::Str::from(digits)
-    };
+    // Separators: oxc's placement rules are not checked here.
+    if digits.contains('_') {
+      return unsupported("bigint separators", span.start);
+    }
+    let after = self.byte(span.end);
+    if after.is_ascii_alphanumeric() || matches!(after, b'_' | b'$' | b'\\') || after >= 0x80 {
+      return unsupported("number spelling", span.start);
+    }
+    let value = oxc_str::Str::from(digits);
     Ok(BigIntLiteral::new(
       span,
       value,
