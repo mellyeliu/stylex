@@ -604,6 +604,54 @@ fn review_cases_7() {
   }
 }
 
+/// Escapes decoded without a sub-parse must equal oxc's reading, in strings
+/// and in templates (tagged or not, in any quasi); the rest are read by oxc.
+#[test]
+fn escape_matrix() {
+  let decoded = [
+    "\\n",
+    "\\t",
+    "\\r",
+    "\\b",
+    "\\f",
+    "\\v",
+    "\\0",
+    "\\x41",
+    "\\x7f",
+    "\\xff",
+    "\\u0041",
+    "\\u00e9",
+    "\\uFFFF",
+    "\\u{41}",
+    "\\u{1F600}",
+    "\\u{10FFFF}",
+    "\\u{0041}",
+    "\\'",
+    "\\\"",
+    "\\\\",
+    "\\q",
+    "\\ ",
+    "\\\n",
+    "\\\r\n",
+    "\\\u{2028}",
+    "\\\u{2029}",
+    "\\$",
+    "\\`",
+    "\u{2028}",
+  ];
+  for escape in decoded {
+    converts(&format!("const a: T = 'x{escape}y';"));
+    converts(&format!("const b: T = `x{escape}y${{a}}{escape}z`;"));
+    converts(&format!("const c: T = tag`x{escape}y${{a}}{escape}`;"));
+  }
+  // Left to oxc's own reading (surrogates, legacy forms, bad escapes):
+  // still converted when oxc accepts them.
+  for escape in ["\\uD83D", "\\uD83D\\uDE00", "\\u{D800}"] {
+    converts(&format!("const a: T = 'x{escape}y';"));
+    converts(&format!("const c: T = tag`x{escape}y`;"));
+  }
+}
+
 /// A file the converter refuses is refused on every read (the second read
 /// of a text goes through oxc).
 #[test]

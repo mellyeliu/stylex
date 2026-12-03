@@ -91,7 +91,7 @@ fn decode_escapes(text: &str, template: bool) -> Option<String> {
       '0'..='9' => return None,
       'x' => {
         let hex: String = (0..2).map_while(|_| chars.next()).collect();
-        if hex.len() != 2 {
+        if hex.len() != 2 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
           return None;
         }
         out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
@@ -106,7 +106,7 @@ fn decode_escapes(text: &str, template: bool) -> Option<String> {
               h => hex.push(h),
             }
           }
-          if hex.is_empty() || hex.len() > 8 {
+          if hex.is_empty() || hex.len() > 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
           }
           u32::from_str_radix(&hex, 16).ok()?
