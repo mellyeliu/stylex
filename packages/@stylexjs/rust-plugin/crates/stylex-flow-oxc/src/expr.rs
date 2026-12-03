@@ -63,6 +63,76 @@ fn assignment_operator(op: &Option<ast::expression::AssignmentOperator>) -> Assi
   }
 }
 
+/// The value of a string's or template's text with its escapes decoded, for
+/// the escapes oxc reads the same in every context: `None` for anything
+/// else (a raw line break in a string, a legacy octal or `\8`, a bad or
+/// surrogate escape), which the caller leaves to oxc.
+fn decode_escapes(text: &str, template: bool) -> Option<String> {
+  let mut out = String::with_capacity(text.len());
+  let mut chars = text.chars().peekable();
+  while let Some(c) = chars.next() {
+    match c {
+      '\\' => {},
+      '\n' | '\r' if !template => return None,
+      _ => {
+        out.push(c);
+        continue;
+      },
+    }
+    let escaped = chars.next()?;
+    match escaped {
+      'n' => out.push('\n'),
+      't' => out.push('\t'),
+      'r' => out.push('\r'),
+      'b' => out.push('\u{8}'),
+      'f' => out.push('\u{c}'),
+      'v' => out.push('\u{b}'),
+      '0' if !chars.peek().is_some_and(char::is_ascii_digit) => out.push('\0'),
+      '0'..='9' => return None,
+      'x' => {
+        let hex: String = (0..2).map_while(|_| chars.next()).collect();
+        if hex.len() != 2 {
+          return None;
+        }
+        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+      },
+      'u' => {
+        let code = if chars.peek() == Some(&'{') {
+          chars.next();
+          let mut hex = String::new();
+          loop {
+            match chars.next()? {
+              '}' => break,
+              h => hex.push(h),
+            }
+          }
+          if hex.is_empty() || hex.len() > 8 {
+            return None;
+          }
+          u32::from_str_radix(&hex, 16).ok()?
+        } else {
+          let hex: String = (0..4).map_while(|_| chars.next()).collect();
+          if hex.len() != 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+          }
+          u32::from_str_radix(&hex, 16).ok()?
+        };
+        // Surrogates (lone or paired by two escapes): oxc's own encoding.
+        out.push(char::from_u32(code)?);
+      },
+      // A line continuation.
+      '\n' | '\u{2028}' | '\u{2029}' => {},
+      '\r' => {
+        if chars.peek() == Some(&'\n') {
+          chars.next();
+        }
+      },
+      other => out.push(other),
+    }
+  }
+  Some(out)
+}
+
 /// Whether `raw` is a decimal number without separators or a legacy leading
 /// zero (`12`, `1.5`, `.5`, `5.`, `1e-3`), which oxc reads as Rust's `f64`
 /// parser does.
@@ -131,7 +201,9 @@ impl<'a> Cx<'a, '_> {
   /// `(1 + 2) * 3` to Flow, but `1 + 2      * 3` to oxc.
   fn check_cast_operand(&self, e: &FExpr) -> R<()> {
     let loc = match &**e {
-      X::AsExpression { loc, .. } | X::AsConstExpression { loc, .. } => loc,
+      X::AsExpression { loc, .. }
+      | X::AsConstExpression { loc, .. }
+      | X::TSSatisfies { loc, .. } => loc,
       _ => return Ok(()),
     };
     let span = self.span(loc);
@@ -144,6 +216,7 @@ impl<'a> Cx<'a, '_> {
       operand = match &**operand {
         X::AsExpression { inner, .. } => &inner.expression,
         X::AsConstExpression { inner, .. } => &inner.expression,
+        X::TSSatisfies { inner, .. } => &inner.expression,
         _ => break,
       };
     }
@@ -271,9 +344,12 @@ impl<'a> Cx<'a, '_> {
     let inner = &raw[1..raw.len().saturating_sub(1).max(1)];
     let value = if !raw.contains(['\\', '\r', '\n']) {
       oxc_str::JSStr::from(inner)
+    } else if let Some(value) = decode_escapes(inner, false) {
+      oxc_str::JSStr::from_str_in(&value, &self.b)
     } else {
-      // Escapes and line breaks: read by oxc on the literal alone, so what
-      // oxc refuses (a raw line break, a bad escape) is refused here too.
+      // Anything else (a raw line break, a legacy or bad escape, a
+      // surrogate): read by oxc on the literal alone, so what oxc refuses is
+      // refused here too.
       match crate::subparse::string_value(self.b.allocator, raw) {
         Some(value) => value,
         None => return unsupported("string escapes", span.start),
@@ -475,11 +551,18 @@ impl<'a> Cx<'a, '_> {
         } else {
           oxc_str::Str::from(raw_text)
         };
-        // Escapes: cooked as oxc cooks them (by oxc, on the element alone),
-        // so bad escapes are errors untagged and `None` tagged.
-        let Some(cooked) = crate::subparse::template_cooked(self.b.allocator, raw_text, tagged)
-        else {
-          return unsupported("template escapes", start);
+        // Escapes: cooked as oxc cooks them. Common ones here; the rest (and
+        // line breaks) by oxc on the element alone, so bad escapes are errors
+        // untagged and `None` tagged.
+        let cooked = match (!raw_text.contains('\r'))
+          .then(|| decode_escapes(raw_text, true))
+          .flatten()
+        {
+          Some(value) => Some(oxc_str::JSStr::from_str_in(&value, &self.b)),
+          None => match crate::subparse::template_cooked(self.b.allocator, raw_text, tagged) {
+            Some(cooked) => cooked,
+            None => return unsupported("template escapes", start),
+          },
         };
         (raw, cooked)
       } else {

@@ -539,10 +539,17 @@ fn review_cases_6() {
   converts("const f = async<T>(x) => x; const g = async <T>(\nx) => x;");
 }
 
+/// Tests that switch the converter (`flow_converter::force` is process-wide)
+/// run one at a time.
+static FORCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Invalid input fails on every read, with the converter on and off, in
 /// every source type.
 #[track_caller]
 fn rejected(source: &str) {
+  let _serial = FORCE
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner);
   let source = source.to_owned();
   let failures = std::thread::Builder::new()
     .stack_size(256 << 20)
@@ -601,6 +608,9 @@ fn review_cases_7() {
 /// of a text goes through oxc).
 #[test]
 fn verdict_does_not_depend_on_the_cache() {
+  let _serial = FORCE
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner);
   std::thread::Builder::new()
     .stack_size(256 << 20)
     .spawn(|| {
