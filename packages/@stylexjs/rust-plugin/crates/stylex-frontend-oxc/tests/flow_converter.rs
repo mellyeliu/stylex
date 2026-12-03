@@ -496,6 +496,49 @@ fn review_cases_5() {
   converts("new F<T>(); new F<T>; (new F<T>).x; new F<T>() ? a : b; new F ?.5 : 1;");
 }
 
+#[test]
+fn review_cases_6() {
+  // Blanking a cast between operators regroups them.
+  refused(
+    "const x: number = 1 + 2 as number * 3;",
+    "cast regrouped by blanking",
+  );
+  refused(
+    "const x: number = 2 ** 3 as number ** 2;",
+    "cast regrouped by blanking",
+  );
+  refused(
+    "const x = (a, b) => 1 + 2 as const ** 2;",
+    "cast regrouped by blanking",
+  );
+  converts("const x: number = (1 + 2 as number) * 3;");
+  converts("const x: number = (1 + 2) as number * 3;");
+  converts("const x: number = f() as number * 3;");
+  converts("const x = a + b as T; const y = a ? b as T : c as U;");
+  // Names a type import may use but a value import may not.
+  refused(
+    "import type {x as this} from 'm';",
+    "reserved word as an identifier",
+  );
+  refused(
+    "import typeof {x as this} from 'm';",
+    "reserved word as an identifier",
+  );
+  // A comma after a rest parameter.
+  refused("component C(...x,) {}", "comma after a rest parameter");
+  refused(
+    "export component C(...{a}: P,) {}",
+    "comma after a rest parameter",
+  );
+  // No line break after `async` once type parameters are blanked.
+  refused("const f = async<T>\n(x) => x;", "line break after async");
+  refused(
+    "const f = async<T> /*\n*/ (x) => x;",
+    "line break after async",
+  );
+  converts("const f = async<T>(x) => x; const g = async <T>(\nx) => x;");
+}
+
 /// A file the converter refuses is refused on every read (the second read
 /// of a text goes through oxc).
 #[test]

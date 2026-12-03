@@ -77,6 +77,59 @@ pub struct Input<'a, 'f> {
   pub source_type: oxc_span::SourceType,
 }
 
+/// Words oxc never takes as a name in module code (keywords, strict-mode
+/// reserved words, and `eval`/`arguments` as bindings are left to it too).
+fn is_reserved_word(name: &str) -> bool {
+  matches!(
+    name,
+    "break"
+      | "case"
+      | "catch"
+      | "class"
+      | "const"
+      | "continue"
+      | "debugger"
+      | "default"
+      | "delete"
+      | "do"
+      | "else"
+      | "enum"
+      | "export"
+      | "extends"
+      | "false"
+      | "finally"
+      | "for"
+      | "function"
+      | "if"
+      | "import"
+      | "in"
+      | "instanceof"
+      | "new"
+      | "null"
+      | "return"
+      | "super"
+      | "switch"
+      | "this"
+      | "throw"
+      | "true"
+      | "try"
+      | "typeof"
+      | "var"
+      | "void"
+      | "while"
+      | "with"
+      | "implements"
+      | "interface"
+      | "let"
+      | "package"
+      | "private"
+      | "protected"
+      | "public"
+      | "static"
+      | "yield"
+  )
+}
+
 /// Converts `program` (Flow's parse of the original text) into the oxc
 /// program oxc parses from `input.text`.
 pub fn convert<'a>(
@@ -523,11 +576,12 @@ impl<'a> Cx<'a, '_> {
   /// modules and async functions): the file is not converted.
   #[inline]
   fn check_name(&self, name: &str, span: Span) {
-    if name == "await" && self.refused.get().is_none() {
-      self.refused.set(Some(Unsupported {
-        what: "await as an identifier",
-        at: span.start,
-      }));
+    if name == "await" {
+      self.refuse("await as an identifier", span.start);
+    } else if is_reserved_word(name) {
+      // Flow allows some of these where oxc does not (a type import's
+      // local name, which the rewrite keeps as a value import).
+      self.refuse("reserved word as an identifier", span.start);
     }
   }
 

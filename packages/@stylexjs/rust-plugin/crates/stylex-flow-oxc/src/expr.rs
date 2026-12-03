@@ -126,6 +126,68 @@ impl<'a> Cx<'a, '_> {
     layers
   }
 
+  /// Refuses an `as` cast as an operand of a binary or logical expression
+  /// when blanking it regroups the operators: `1 + 2 as T * 3` is
+  /// `(1 + 2) * 3` to Flow, but `1 + 2      * 3` to oxc.
+  fn check_cast_operand(&self, e: &FExpr) -> R<()> {
+    let loc = match &**e {
+      X::AsExpression { loc, .. } | X::AsConstExpression { loc, .. } => loc,
+      _ => return Ok(()),
+    };
+    let span = self.span(loc);
+    if !self.paren_layers(span.start, span.end).is_empty() {
+      return Ok(());
+    }
+    // The operand, under any casts directly on it.
+    let mut operand = e;
+    loop {
+      operand = match &**operand {
+        X::AsExpression { inner, .. } => &inner.expression,
+        X::AsConstExpression { inner, .. } => &inner.expression,
+        _ => break,
+      };
+    }
+    let operand_span = self.span(operand.loc());
+    if !self
+      .paren_layers(operand_span.start, operand_span.end)
+      .is_empty()
+    {
+      return Ok(());
+    }
+    let tight = matches!(
+      &**operand,
+      X::Identifier { .. }
+        | X::StringLiteral { .. }
+        | X::NumberLiteral { .. }
+        | X::BigIntLiteral { .. }
+        | X::BooleanLiteral { .. }
+        | X::NullLiteral { .. }
+        | X::RegExpLiteral { .. }
+        | X::This { .. }
+        | X::Super { .. }
+        | X::Member { .. }
+        | X::OptionalMember { .. }
+        | X::Call { .. }
+        | X::OptionalCall { .. }
+        | X::New { .. }
+        | X::Array { .. }
+        | X::Object { .. }
+        | X::TemplateLiteral { .. }
+        | X::TaggedTemplate { .. }
+        | X::Function { .. }
+        | X::Class { .. }
+        | X::JSXElement { .. }
+        | X::JSXFragment { .. }
+        | X::Import { .. }
+        | X::MetaProperty { .. }
+        | X::TypeCast { .. }
+    );
+    if tight {
+      return Ok(());
+    }
+    unsupported("cast regrouped by blanking", span.start)
+  }
+
   /// `span` with the parentheses around it: a target's parentheses are not
   /// in the tree, but are in the spans of the nodes around it.
   pub(crate) fn paren_extent(&self, span: Span) -> Span {
@@ -763,6 +825,8 @@ impl<'a> Cx<'a, '_> {
         )))
       },
       X::Binary { loc, inner } => {
+        self.check_cast_operand(&inner.left)?;
+        self.check_cast_operand(&inner.right)?;
         let left = self.expr(&inner.left, None)?;
         let right = self.expr(&inner.right, None)?;
         let span = self.cover(loc, left.span(), right.span());
@@ -775,6 +839,8 @@ impl<'a> Cx<'a, '_> {
         )))
       },
       X::Logical { loc, inner } => {
+        self.check_cast_operand(&inner.left)?;
+        self.check_cast_operand(&inner.right)?;
         let left = self.expr(&inner.left, None)?;
         let right = self.expr(&inner.right, None)?;
         let span = self.cover(loc, left.span(), right.span());

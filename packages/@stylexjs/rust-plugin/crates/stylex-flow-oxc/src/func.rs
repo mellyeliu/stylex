@@ -67,6 +67,12 @@ impl<'a> Cx<'a, '_> {
     let rest = match &params.rest {
       Some(rest) => {
         let element = self.binding_rest(&rest.loc, &rest.argument)?;
+        // oxc refuses a comma after a rest parameter (`...x,`).
+        if let Some(next) = self.next_sig(element.span.end, self.bytes.len() as u32)
+          && self.byte(next) == b','
+        {
+          return unsupported("comma after a rest parameter", next);
+        }
         Some(self.alloc(FormalParameterRest::new(
           element.span,
           self.vec(),
@@ -168,6 +174,16 @@ impl<'a> Cx<'a, '_> {
 
   pub(crate) fn arrow(&self, loc: &Loc, f: &FFunction) -> R<ArrowFunctionExpression<'a>> {
     self.check_function(loc, f)?;
+    // `async<T>\n(x) => x` reads `async   \n(x) => x`, which oxc refuses.
+    if f.async_ {
+      let start = self.start(loc);
+      if let Some(next) = self.next_sig(start + 5, self.bytes.len() as u32)
+        && self.text[start as usize + 5..next as usize]
+          .contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+      {
+        return unsupported("line break after async", next);
+      }
+    }
     let outer = self.enter_function(f.async_);
     let converted = (|| {
       let params = self.params(&f.params, FormalParameterKind::ArrowFormalParameters)?;
@@ -283,6 +299,12 @@ impl<'a> Cx<'a, '_> {
     let rest = match &params.rest {
       Some(rest) => {
         let element = self.binding_rest(&rest.loc, &rest.argument)?;
+        // oxc refuses a comma after a rest parameter (`...x,`).
+        if let Some(next) = self.next_sig(element.span.end, self.bytes.len() as u32)
+          && self.byte(next) == b','
+        {
+          return unsupported("comma after a rest parameter", next);
+        }
         Some(self.alloc(FormalParameterRest::new(
           element.span,
           self.vec(),
