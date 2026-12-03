@@ -46,6 +46,44 @@ fn is_type_declaration(stmt: &FStmt) -> bool {
   )
 }
 
+/// Ends a compound statement no earlier than its last statement.
+fn extend_to_body(stmt: &mut Statement<'_>) {
+  fn extend(span: &mut Span, end: u32) {
+    span.end = span.end.max(end);
+  }
+  match stmt {
+    Statement::IfStatement(s) => {
+      let end = s.alternate.as_ref().unwrap_or(&s.consequent).span().end;
+      extend(&mut s.span, end);
+    },
+    Statement::WhileStatement(s) => {
+      let end = s.body.span().end;
+      extend(&mut s.span, end);
+    },
+    Statement::WithStatement(s) => {
+      let end = s.body.span().end;
+      extend(&mut s.span, end);
+    },
+    Statement::ForStatement(s) => {
+      let end = s.body.span().end;
+      extend(&mut s.span, end);
+    },
+    Statement::ForInStatement(s) => {
+      let end = s.body.span().end;
+      extend(&mut s.span, end);
+    },
+    Statement::ForOfStatement(s) => {
+      let end = s.body.span().end;
+      extend(&mut s.span, end);
+    },
+    Statement::LabeledStatement(s) => {
+      let end = s.body.span().end;
+      extend(&mut s.span, end);
+    },
+    _ => {},
+  }
+}
+
 impl<'a> Cx<'a, '_> {
   /// The `;`s the rewrite left in a blanked range, as the empty statements
   /// oxc reads.
@@ -276,6 +314,8 @@ impl<'a> Cx<'a, '_> {
 
   pub(crate) fn statement(&self, stmt: &FStmt) -> R<Statement<'a>> {
     let mut out = self.statement_node(stmt)?;
+    // A body that took a written `;` ends past the statement's own span.
+    extend_to_body(&mut out);
     // A `;` written after a cast in the statement ends it (`x = a as T\n(b)`
     // reads `x = a ;\n(b)`).
     if !self.written.is_empty() {

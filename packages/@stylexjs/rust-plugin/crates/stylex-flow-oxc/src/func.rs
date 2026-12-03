@@ -437,9 +437,14 @@ impl<'a> Cx<'a, '_> {
     let own = self.span(loc);
     // (Decorators before `export` belong to the export; oxc refuses them on
     // both sides of it.)
-    let after_export = |d: &Decorator<'a>| {
-      d.span.start >= own.start || !self.slice(d.span.end, own.start).contains("export")
+    let export = match decorators.first() {
+      Some(first) if first.span.start < own.start => {
+        let skip: Vec<Span> = decorators.iter().map(|d| d.span).collect();
+        self.keyword_between("export", first.span.start, own.start, &skip)
+      },
+      _ => None,
     };
+    let after_export = |d: &Decorator<'a>| export.is_none_or(|at| d.span.start > at);
     if decorators.iter().any(|d| !after_export(d)) && decorators.iter().any(|d| after_export(d)) {
       return unsupported("decorators before and after export", own.start);
     }

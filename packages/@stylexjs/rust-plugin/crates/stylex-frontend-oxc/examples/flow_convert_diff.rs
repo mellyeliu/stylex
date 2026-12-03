@@ -175,6 +175,10 @@ fn run() {
   println!("fallbacks: {fallbacks:?}");
   if unreadable > 0 {
     println!("unreadable files: {unreadable}");
+    if !args.iter().any(|a| a == "--allow-missing") {
+      println!("FAILED: unreadable files (pass --allow-missing to accept)");
+      std::process::exit(1);
+    }
   }
   if different > 0 || accepted > 0 {
     println!("FAILED: {different} different, {accepted} converted where oxc rejects the text");

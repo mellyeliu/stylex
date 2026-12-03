@@ -434,11 +434,19 @@ impl<'a> Cx<'a, '_> {
     let Ok(index) = matches.binary_search_by_key(&start, |m| m.0) else {
       return unsupported("match", start);
     };
-    let (_, _, ref mut parsed) = matches[index];
+    let (_, end, ref mut parsed) = matches[index];
     if let Some(node) = parsed.as_ref() {
       let (awaits, returns) = subparse::context_uses(node);
       if returns && self.fn_depth.get() == 0 {
         return unsupported("return in a top-level match", start);
+      }
+      // The sub-parse is at the top level: it cannot see a class
+      // initializer's context, nor a generator's `yield`.
+      if (returns || awaits) && self.class_init.get() {
+        return unsupported("match in a class initializer", start);
+      }
+      if self.slice(start, end).contains("yield") {
+        return unsupported("yield in a match", start);
       }
       if awaits && self.fn_depth.get() > 0 && !self.in_async.get() {
         return unsupported("await in a match outside an async function", start);
@@ -447,6 +455,34 @@ impl<'a> Cx<'a, '_> {
     parsed
       .take()
       .map_or_else(|| unsupported("match", start), Ok)
+  }
+
+  /// The first `keyword` token in `from..to`, outside comments and the
+  /// `skip` ranges.
+  pub(crate) fn keyword_between(
+    &self,
+    keyword: &str,
+    from: u32,
+    to: u32,
+    skip: &[Span],
+  ) -> Option<u32> {
+    let mut i = from;
+    while let Some(at) = self.next_sig(i, to) {
+      if let Some(range) = skip.iter().find(|r| r.start <= at && at < r.end) {
+        i = range.end;
+        continue;
+      }
+      let rest = &self.text[at as usize..to as usize];
+      let len = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(rest.len())
+        .max(1);
+      if &rest[..len] == keyword {
+        return Some(at);
+      }
+      i = at + len as u32;
+    }
+    None
   }
 
   #[inline]
@@ -460,10 +496,6 @@ impl<'a> Cx<'a, '_> {
     &self.text[start as usize..end as usize]
   }
 
-  /// An identifier name: borrowed from the text when it is spelled there as
-  /// is, else copied (escapes).
-  /// Notes a reason not to convert the file, found where no error can be
-  /// returned.
   /// Refuses `return`, `yield` and `await` in a class field initializer or
   /// static block.
   pub(crate) fn check_class_init(&self, what: &'static str, at: u32) -> R<()> {
@@ -473,6 +505,8 @@ impl<'a> Cx<'a, '_> {
     Ok(())
   }
 
+  /// Notes a reason not to convert the file, found where no error can be
+  /// returned.
   pub(crate) fn refuse(&self, what: &'static str, at: u32) {
     if self.refused.get().is_none() {
       self.refused.set(Some(Unsupported { what, at }));
@@ -491,6 +525,8 @@ impl<'a> Cx<'a, '_> {
     }
   }
 
+  /// An identifier name: borrowed from the text when it is spelled there as
+  /// is, else copied (escapes).
   pub(crate) fn ident(&self, name: &str, span: Span) -> Ident<'a> {
     let written = self.text.get(span.start as usize..span.end as usize);
     match written {

@@ -387,6 +387,39 @@ fn review_cases() {
   converts("let x: T = 1.0e0 + 1.e2 + .1e2 + 0.0e0 + 3.0000e3 + 1e2 + 15e-1;");
 }
 
+#[test]
+fn review_cases_2() {
+  // A `match` sub-parse cannot see a class initializer's context.
+  refused(
+    "function f() { class C { static { match (x) { _ => { return; } } } } }",
+    "match in a class initializer",
+  );
+  refused(
+    "async function f() { class C { static { match (x) { _ => { await g(); } } } } }",
+    "match in a class initializer",
+  );
+  refused(
+    "function* f() { match (x) { _ => { yield 1; } } }",
+    "match out of its context",
+  );
+  // A body that took a written `;` ends its compound statements.
+  converts("if (c) a as T\n(b);");
+  converts("if (c) {} else a as T\n(b);");
+  converts("while (c) a as T\n(b);");
+  converts("for (;;) a as T\n(b);");
+  converts("for (x in y) a as T\n(b);");
+  converts("for (x of y) a as T\n(b);");
+  converts("l: a as T\n(b);");
+  converts("if (c) if (d) a as T\n(b);");
+  converts("if (c) a as T\r\n(b);");
+  converts("if (c) a as T /* x\n */ (b);");
+  // `export` in a comment is not the keyword.
+  converts("type T = 1;\n@a /* export */ class C {}");
+  converts("type T = 1;\n@a // export\nclass C {}");
+  converts("@a(\"export\") export class C {}");
+  converts("export @a(\"export\") class C {}");
+}
+
 /// A file the converter refuses is refused on every read (the second read
 /// of a text goes through oxc).
 #[test]
@@ -395,7 +428,12 @@ fn verdict_does_not_depend_on_the_cache() {
     .stack_size(256 << 20)
     .spawn(|| {
       flow_converter::force(true);
-      for source in ["const {...{a}}: T = x;", "enum E {} x;", "let x: T = 1;"] {
+      for source in [
+        "const {...{a}}: T = x;",
+        "enum E {} x;",
+        "let x: T = 1;",
+        "function f() { class C { static { match (x) { _ => { return; } } } } }",
+      ] {
         let first = parse_program(
           &Allocator::default(),
           source,

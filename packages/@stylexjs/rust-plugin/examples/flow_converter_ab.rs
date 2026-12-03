@@ -61,10 +61,12 @@ fn run() {
         .map(str::to_owned)
         .collect();
     let csv = flag("--csv").map(|p| std::cell::RefCell::new(fs::File::create(p).unwrap()));
-    let (mut same, mut different, mut errors_same) = (0, 0, 0);
+    let (mut same, mut different, mut errors_same, mut unreadable) = (0, 0, 0, 0);
     let (mut on_total, mut off_total, mut timed) = (0u128, 0u128, 0);
     for path in &files {
         let Ok(source) = fs::read_to_string(path) else {
+            println!("UNREADABLE {path}");
+            unreadable += 1;
             continue;
         };
         flow_converter::force(true);
@@ -109,11 +111,22 @@ fn run() {
         files.len()
     );
     println!("converted parses {converted} | fallbacks {fallbacks:?}");
+    if unreadable > 0 {
+        println!("unreadable files: {unreadable}");
+        if !args.iter().any(|a| a == "--allow-missing") {
+            println!("FAILED: unreadable files (pass --allow-missing to accept)");
+            std::process::exit(1);
+        }
+    }
     if timed > 0 {
         println!(
             "timed {timed}: converter {:.4} ms/file, blanking path {:.4} ms/file (median of {iters} each, interleaved)",
             on_total as f64 / timed as f64 / 1e6,
             off_total as f64 / timed as f64 / 1e6
         );
+    }
+    if different > 0 {
+        println!("FAILED: {different} different");
+        std::process::exit(1);
     }
 }
